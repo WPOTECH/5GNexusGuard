@@ -46,6 +46,7 @@ export const api = {
 
   // Nodes
   listNodes: () => get<NodeRecord[]>('/nodes'),
+  listNodeInventory: () => get<NodeRecord[]>('/nodes?includeInactive=true'),
   registerNode: (req: RegisterRequest) => post<{ status: string }>('/node/register', req),
   deregisterNode: () => post<{ status: string }>('/node/deregister'),
 

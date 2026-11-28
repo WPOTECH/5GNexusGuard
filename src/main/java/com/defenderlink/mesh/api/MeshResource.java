@@ -12,6 +12,8 @@ import com.defenderlink.mesh.proxy.InterceptProxy;
 import com.defenderlink.mesh.service.ServiceRegistry;
 import com.defenderlink.mesh.tunnel.TunnelManager;
 import com.defenderlink.mesh.tunnel.TunnelManager.ActiveTunnel;
+import io.quarkus.security.credential.CertificateCredential;
+import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.MediaType;
@@ -34,6 +36,7 @@ public class MeshResource {
     @Inject ServiceRegistry registry;
     @Inject TunnelManager tunnelManager;
     @Inject InterceptProxy interceptProxy;
+    @Inject SecurityIdentity caller;
 
     private static final Logger log = LoggerFactory.getLogger(MeshResource.class);
 
@@ -200,10 +203,12 @@ public class MeshResource {
 
     /** List all registered nodes */
     @GET @Path("/nodes")
-    public java.util.List<NodeWithStatus> listNodes() {
+    public java.util.List<NodeWithStatus> listNodes(@QueryParam("includeInactive") boolean includeInactive) {
+        boolean includeHistory = includeInactive && caller.hasRole("mesh-admin")
+                && caller.getCredential(CertificateCredential.class) != null;
         // Ledger-registered nodes
         java.util.Map<String, LedgerStore.NodeRecord> ledgerNodes = ledger.getNodes().stream()
-                .filter(n -> n.active())
+                .filter(n -> includeHistory || n.active())
                 .collect(java.util.stream.Collectors.toMap(n -> n.nodeId(), n -> n));
 
         // Gossip-discovered peers (may include unregistered nodes)
@@ -218,7 +223,6 @@ public class MeshResource {
 
         // Add all ledger-registered nodes with online status
         ledgerNodes.values().stream()
-                .filter(n -> n.active())
                 .forEach(n -> result.add(new NodeWithStatus(
                         n.nodeId(), n.wireguardPubkey(), n.endpoints(),
                         n.capabilities(), n.displayName(), n.registeredAt(),

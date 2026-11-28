@@ -126,4 +126,4 @@ export interface CertificateStatus {
   notAfter: string | null;
 }
 
-export type ViewId = 'overview' | 'security' | 'nodes' | 'services' | 'tunnels' | 'ledger';
+export type ViewId = 'overview' | 'security' | 'peers' | 'nodes' | 'services' | 'tunnels' | 'ledger';

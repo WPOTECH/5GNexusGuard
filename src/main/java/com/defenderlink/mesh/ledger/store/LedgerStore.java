@@ -213,6 +213,33 @@ public class LedgerStore {
         return Optional.ofNullable(nodes.get(nodeId));
     }
 
+    private static final byte[] PEER_CONTACTS = "local:peer-contacts".getBytes(StandardCharsets.UTF_8);
+
+    public synchronized List<PeerContact> getPeerContacts() throws java.io.IOException, RocksDBException {
+        byte[] stored = db.get(PEER_CONTACTS);
+        if (stored == null) return List.of();
+        return List.of(mapper.readValue(stored, PeerContact[].class));
+    }
+
+    public synchronized boolean addPeerContact(PeerContact contact) throws java.io.IOException, RocksDBException {
+        var contacts = new ArrayList<>(getPeerContacts());
+        if (contacts.size() >= 128 || contacts.stream().anyMatch(row -> row.nodeId().equals(contact.nodeId()))) {
+            return false;
+        }
+        contacts.add(contact);
+        db.put(PEER_CONTACTS, mapper.writeValueAsBytes(contacts));
+        return true;
+    }
+
+    public synchronized boolean removePeerContact(String nodeId) throws java.io.IOException, RocksDBException {
+        var contacts = new ArrayList<>(getPeerContacts());
+        if (!contacts.removeIf(contact -> contact.nodeId().equals(nodeId))) return false;
+        db.put(PEER_CONTACTS, mapper.writeValueAsBytes(contacts));
+        return true;
+    }
+
+    public record PeerContact(String nodeId, String publicKey, String label, Instant savedAt) {}
+
     /** Get all active services */
     public Collection<ServiceRecord> getServices() {
         return services.values();

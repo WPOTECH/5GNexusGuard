@@ -178,6 +178,29 @@ Vault PKI enrollment and automatic renewal for the mesh HTTPS listener. See
 [Managed HTTPS certificates](docs/managed-https-certificates.md) for setup and
 validation.
 
+### Peer and tunnel administration
+
+**Peers** shows ledger registration, service associations and the last gossip
+observation separately. Exchange the node ID and Ed25519 public key from the
+peer's Security dashboard through a trusted channel. A client certificate
+mapped to the `mesh-admin` role can save that identity as a persistent local
+contact. Contacts are stored independently of the replicated ledger and do
+not register a node or grant access. Local self-registration is available in
+**Nodes**.
+
+**Tunnels** uses the same administrator role to read live WireGuard peer
+endpoints, allowed IPs, handshake timestamps and transfer counters for
+interfaces tracked by this application. Local disconnect checks the interface's
+public key before deleting it and preserves the signed service policy.
+Gossip observations and WireGuard handshakes do not prove authorization or
+protected application delivery.
+
+The application does not expose DUAL_TUNNEL activation or certificate
+configuration from this view. There is no application-connected native
+supervisor for that mode on this branch. The existing STANDARD service path
+also includes a legacy wildcard egress listener. The tunnel observation API
+does not assert protected service enforcement for that path.
+
 ---
 
 ## Quick Start: Two-Node Setup

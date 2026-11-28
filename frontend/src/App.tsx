@@ -8,6 +8,8 @@ import {
   Btn, Card, Empty, Toast,
 } from './components';
 import { NodeCard } from './NodeCard';
+import { PeersView } from './PeersView';
+import { ConnectionsView } from './ConnectionsView';
 import { ServiceCard } from './ServiceCard';
 import { TunnelCard } from './TunnelCard';
 import { SecurityView } from './SecurityView';
@@ -17,6 +19,7 @@ const VIEWS: { id: ViewId; label: string }[] = [
   { id: 'overview', label: 'Overview' },
   { id: 'security', label: 'Security' },
   { id: 'nodes', label: 'Nodes' },
+  { id: 'peers', label: 'Peers' },
   { id: 'services', label: 'Services' },
   { id: 'tunnels', label: 'Tunnels' },
   { id: 'ledger', label: 'Ledger' },
@@ -118,16 +121,6 @@ export default function App() {
     try {
       await api.removeNode(nodeId);
       notify('Node removed');
-      refresh();
-    } catch (e: any) {
-      notify(e.message, 'error');
-    }
-  }, [notify, refresh]);
-
-  const handleDisconnect = useCallback(async (serviceId: string) => {
-    try {
-      await api.deleteTunnel(serviceId);
-      notify('Tunnel disconnected');
       refresh();
     } catch (e: any) {
       notify(e.message, 'error');
@@ -284,7 +277,7 @@ export default function App() {
                   </SectionHeader>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(380px,1fr))', gap: 12 }}>
                     {tunnelArr.slice(0, 4).map(([id, t]) => (
-                      <TunnelCard key={id} id={id} tunnel={t} onDisconnect={handleDisconnect} />
+                      <TunnelCard key={id} tunnel={t} />
                     ))}
                   </div>
                 </div>
@@ -293,6 +286,7 @@ export default function App() {
           )}
 
           {view === 'security' && <SecurityView />}
+          {view === 'peers' && <PeersView self={myNodeId} />}
 
           {/* ═══ NODES ═══ */}
           {view === 'nodes' && (
@@ -331,18 +325,7 @@ export default function App() {
             </>
           )}
 
-          {/* ═══ TUNNELS ═══ */}
-          {view === 'tunnels' && (
-            <>
-              <SectionHeader title={`Active tunnels (${tunnelArr.length})`} />
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(380px,1fr))', gap: 12 }}>
-                {tunnelArr.map(([id, t]) => (
-                  <TunnelCard key={id} id={id} tunnel={t} onDisconnect={handleDisconnect} />
-                ))}
-              </div>
-              {tunnelArr.length === 0 && <Empty text="No active tunnels. Connect to a service to create one." />}
-            </>
-          )}
+          {view === 'tunnels' && <ConnectionsView />}
 
           {/* ═══ LEDGER ═══ */}
           {view === 'ledger' && (

@@ -199,7 +199,7 @@ public class TunnelManager {
 // Owner-side tunnel creation (called via TunnelNegotiationResource)
 // =========================================================================
 
-    public ReciprocatedTunnel createOwnerSideTunnel(
+    public synchronized ReciprocatedTunnel createOwnerSideTunnel(
             String serviceId,
             String initiatorNodeId,
             String initiatorWgPubkey,
@@ -260,7 +260,7 @@ public class TunnelManager {
         return new ReciprocatedTunnel(ifName, publicKey, ownerTunnelIp, port, egressPort);
     }
 
-    public void destroyOwnerSideTunnel(String serviceId, String initiatorNodeId) {
+    public synchronized void destroyOwnerSideTunnel(String serviceId, String initiatorNodeId) {
         String ownerKey = "owner:" + serviceId + ":" + initiatorNodeId;
         ActiveTunnel at = tunnels.remove(ownerKey);
         if (at == null) return;
@@ -343,6 +343,24 @@ public class TunnelManager {
     /** Get all active tunnels */
     public Map<String, ActiveTunnel> getActiveTunnels() {
         return Map.copyOf(tunnels);
+    }
+
+    /** Disconnect an exact local tunnel without changing its signed service policy. */
+    public synchronized boolean disconnectOwnedTunnel(String id) throws Exception {
+        ActiveTunnel tunnel = tunnels.get(id);
+        if (tunnel == null) return false;
+        if (!WireGuardProbe.matchesInterface(tunnel.ifName, tunnel.localPublicKey)) {
+            throw new IllegalStateException("WireGuard interface no longer matches the tracked local key.");
+        }
+        exec("ip", "link", "delete", "dev", tunnel.ifName);
+        tunnels.remove(id, tunnel);
+        if (tunnel.role == TunnelRole.CONNECTOR) {
+            interceptProxy.stopIntercept(tunnel.serviceId);
+        } else {
+            egressProxy.stopEgressOnInterface(tunnel.serviceId, tunnel.localIp.split("/")[0]);
+        }
+        log.info("Disconnected tracked WireGuard interface {}", tunnel.ifName);
+        return true;
     }
 
     // =========================================================================
