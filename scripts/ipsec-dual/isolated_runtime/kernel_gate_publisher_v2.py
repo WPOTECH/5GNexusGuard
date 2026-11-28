@@ -412,6 +412,12 @@ add rule inet ipsec_dual output oifname "{self.wg}" ip saddr 10.79.0.2 ip daddr 
             raise
         self.installed = True
 
+    @staticmethod
+    def _grant(controller):
+        return (controller.scope['bootId'], controller.session, controller.approval_nonce,
+                controller.admission.generation, controller.floors, controller.admission.deadline,
+                controller.until_ns, controller.until_ms)
+
     def tick(self):
         if not self.installed:
             raise RuntimeError('interlock and both TC hooks must install first')
@@ -432,8 +438,8 @@ add rule inet ipsec_dual output oifname "{self.wg}" ip saddr 10.79.0.2 ip daddr 
             if not authorized:
                 self.revoke()
                 return False
-            epoch_text = json.dumps([c.scope['bootId'], c.session, c.approval_nonce,
-                                     c.admission.generation, c.floors], separators=(',', ':'))
+            grant = self._grant(c)
+            epoch_text = json.dumps(grant[:5], separators=(',', ':'))
             epoch = int.from_bytes(hashlib.sha256(epoch_text.encode()).digest()[:8], 'little') or 1
             self.timing('tunnel_health_start')
             if self.atomic_health is not None or getattr(self.health_check, 'parallel', False) is True:
@@ -448,6 +454,13 @@ add rule inet ipsec_dual output oifname "{self.wg}" ip saddr 10.79.0.2 ip daddr 
             if not healthy:
                 self.revoke()
                 return False
+            if self.atomic_health is not None:
+                # A signed operation can arrive while the transport probe is running.
+                # Apply it before writing, without renewing this probe's deadline.
+                if (self.now() >= evidence_limit or c.step() != 'ATTESTED' or
+                        self._grant(c) != grant or self.now() >= evidence_limit):
+                    self.revoke()
+                    return False
             if self.current != epoch:
                 self.revoke()
                 if epoch in self.used_epochs:

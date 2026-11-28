@@ -101,6 +101,24 @@ class PublisherTests(unittest.TestCase):
             verify.assert_called_with(publisher.health_path, bytes(pub.HEALTH.size))
             self.assertEqual(bytes(pub.AUTH.size), self.io.maps[publisher.auth_path])
 
+    def test_atomic_probe_does_not_publish_after_signed_authority_changes(self):
+        pin = '/sys/fs/bpf/dl-isolated-evidence'
+        atomic = mock.Mock()
+        controller = Controller()
+        controller.step = mock.Mock(side_effect=['ATTESTED', 'DENIED'])
+        health = mock.Mock()
+        health.validate_before.return_value = True
+        publisher = pub.Publisher(controller, self.io, pin, 'wg-inner', 'resource',
+                                  now=lambda: 1_000_000_000, health=health, atomic_health=atomic)
+        with mock.patch.object(pub, '_boot_id', return_value='boot-A'):
+            publisher.install()
+            self.assertFalse(publisher.tick())
+
+        self.assertEqual(controller.step.call_count, 2)
+        atomic.publish.assert_not_called()
+        atomic.revoke.assert_called_with(publisher.health_path, 0)
+        self.assertEqual(bytes(pub.AUTH.size), self.io.maps[publisher.auth_path])
+
     def test_legacy_direct_map_write_becomes_visible_before_late_readback_rejects(self):
         writer = pub.PinnedHealthMap.__new__(pub.PinnedHealthMap)
         previous_deadline = 500
