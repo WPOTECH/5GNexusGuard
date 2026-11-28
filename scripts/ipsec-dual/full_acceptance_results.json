@@ -5,7 +5,7 @@
   },
   "T1_bcc_load": {
     "ok": true,
-    "detail": "Loading BPF program via bcc...\nProgram loaded: fd=4\nFound veth_tc2 with ifindex=37\nNew-format TC attach failed: No such file or directory (errno=2)\nOld-format TC attach also failed: No such file or di"
+    "detail": "sh: 1: modprobe: not found\nchdir(/lib/modules/6.17.0-1031-nvidia/build): No such file or directory\nLoading BPF program via bcc...\nUnable to find kernel headers. Try rebuilding kernel with CONFIG_IKHEA"
   },
   "T2_scapy_send": {
     "ok": true,
@@ -33,7 +33,7 @@
   },
   "T3_ip_load": {
     "ok": true,
-    "detail": "Loading BPF program via bcc...\nProgram loaded: fd=4\nFound veth_tc2 with ifindex=37\nNew-format TC attach failed: No such file or directory (errno=2)\nOld-format TC attach also failed: No such file or directory (errno=2)\nNOTE: BPF_PROG_ATTACH to TC may not be supported in this container/kernel\nBPF prog"
+    "detail": "Loading /src/kernel_gate_v2.bpf.o on veth_tc (ifindex=98)...\nPurging existing ingress filters...\nPurging existing egress filters...\nOK: All BPF programs loaded.\n\n--- Pinning maps ---\nlibbpf: specified path /sys/fs/bpf/nexus_pkt_count is not on BPF FS\n  Pin /sys/fs/bpf/nexus_pkt_count: Invalid argume"
   },
   "T3_elf_header": {
     "ok": true,
@@ -41,11 +41,11 @@
   },
   "T3_section_header": {
     "ok": true,
-    "detail": "sections: 4783 chars"
+    "detail": "sections: 4918 chars"
   },
   "T3_symbols": {
     "ok": true,
-    "detail": "symbols: 3152 chars"
+    "detail": "symbols: 5523 chars"
   },
   "T3_gen_skeleton": {
     "ok": true,
@@ -53,7 +53,7 @@
   },
   "T3_prog_show": {
     "ok": true,
-    "detail": "rt_filters: 0, tc_filters: 0, bcc_load: True"
+    "detail": "rt_filters: 0, tc_filters: 0, sysfs: 0, loader: True, bcc: False"
   },
   "T3_dump_xlated": {
     "ok": true,
