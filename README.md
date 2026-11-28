@@ -173,6 +173,11 @@ The dashboard flags certificates expiring within 30 days and detects renewed
 files on refresh. The validity display uses the certificate dates and does not
 perform trust-chain or revocation checks.
 
+Deployments using HTTPS client-certificate administration can also configure
+Vault PKI enrollment and automatic renewal for the mesh HTTPS listener. See
+[Managed HTTPS certificates](docs/managed-https-certificates.md) for setup and
+validation.
+
 ---
 
 ## Quick Start: Two-Node Setup

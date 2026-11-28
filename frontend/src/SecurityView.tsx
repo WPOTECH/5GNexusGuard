@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from './api';
+import { PkiView } from './PkiView';
 import { Badge, Card, Empty, Input, SectionHeader } from './components';
 import { T } from './theme';
 import type { CertificateStatus, LocalIdentity } from './types';
@@ -89,6 +90,7 @@ export function SecurityView() {
             </div>
           )}
       </div>
+      <PkiView />
     </>
   );
 }

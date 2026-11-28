@@ -68,9 +68,9 @@ export function SectionHeader({ title, children }: { title: string; children?: R
 
 /* ═══ Button ═══ */
 type BtnVariant = 'primary' | 'danger' | 'ghost' | 'default';
-export function Btn({ children, variant = 'default', small, onClick, disabled, style: sx }: {
+export function Btn({ children, variant = 'default', small, onClick, disabled, type = 'button', style: sx }: {
   children: ReactNode; variant?: BtnVariant; small?: boolean;
-  onClick?: () => void; disabled?: boolean; style?: CSSProperties;
+  onClick?: () => void; disabled?: boolean; type?: 'button' | 'submit'; style?: CSSProperties;
 }) {
   const base: CSSProperties = {
     padding: small ? '4px 10px' : '7px 14px', borderRadius: 4, border: 'none',
@@ -83,7 +83,7 @@ export function Btn({ children, variant = 'default', small, onClick, disabled, s
     ghost: { ...base, background: 'transparent', color: T.text, border: `1px solid ${T.border}` },
     default: { ...base, background: T.bg3, color: T.text },
   };
-  return <button style={{ ...variants[variant], ...sx }} onClick={onClick} disabled={disabled}>{children}</button>;
+  return <button type={type} style={{ ...variants[variant], ...sx }} onClick={onClick} disabled={disabled}>{children}</button>;
 }
 
 /* ═══ Input ═══ */
