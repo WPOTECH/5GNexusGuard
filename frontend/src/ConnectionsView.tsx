@@ -14,6 +14,14 @@ type Observation = {
   };
 };
 
+type ExporterStatus = { state: string; serviceId: string | null; peerNodeId: string | null };
+
+const exporterLabels: Record<string, string> = {
+  DISABLED: 'Disabled', WAITING_FOR_APPROVAL: 'Waiting for signed approval',
+  APPROVAL_EXPORTED: 'Last approval exported', APPROVAL_DENIED: 'Last approval denied',
+  UNAVAILABLE: 'Exporter unavailable',
+};
+
 const STATUS = '/api/security/tunnel-observations';
 const admission = { UNKNOWN: 'Unknown', REVOKED: 'Service revoked', EXPIRED: 'Expired', LISTED: 'Listed in ledger', NOT_LISTED: 'Peer absent from ledger access list' };
 
@@ -23,6 +31,8 @@ function date(value: string | null) {
 
 export function ConnectionsView() {
   const [mode, setMode] = useState('STANDARD');
+  const [exporter, setExporter] = useState<ExporterStatus | null>(null);
+  const [exporterError, setExporterError] = useState(false);
   const [rows, setRows] = useState<Observation[] | null>(null);
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
@@ -57,6 +67,31 @@ export function ConnectionsView() {
     poll();
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [mode, refresh]);
+
+  useEffect(() => {
+    if (mode !== 'DUAL_TUNNEL') return;
+    const controller = new AbortController();
+    let timer: number | undefined;
+    async function poll() {
+      try {
+        const response = await fetch(STATUS + '/native-exporter', { signal: controller.signal });
+        if (!response.ok) throw new Error('Exporter status unavailable');
+        const result: ExporterStatus = await response.json();
+        if (controller.signal.aborted) return;
+        setExporter(result);
+        setExporterError(false);
+      } catch {
+        if (!controller.signal.aborted) {
+          setExporter(null);
+          setExporterError(true);
+        }
+      } finally {
+        if (!controller.signal.aborted) timer = window.setTimeout(poll, 5_000);
+      }
+    }
+    poll();
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [mode]);
 
   async function disconnect(row: Observation) {
     if (!window.confirm(`Disconnect ${row.serviceId} on this node? Its signed service policy stays in force.`)) return;
@@ -93,6 +128,10 @@ export function ConnectionsView() {
         <Card>
           <h2>DUAL_TUNNEL administration unavailable</h2>
           <p>This application has no connected native supervisor for IKE, CHILD_SA, inner WireGuard or kernel enforcement status.</p>
+          <p role="status">Native authorization exporter · {exporterError ? 'Status unavailable'
+            : exporter ? exporterLabels[exporter.state] ?? 'Unknown' : 'Reading status…'}</p>
+          {exporter?.serviceId && <p>Exporter service · <code>{exporter.serviceId}</code></p>}
+          {exporter?.peerNodeId && <p>Exporter peer · <code>{exporter.peerNodeId}</code></p>}
           <p>Managed HTTPS certificates are scoped to the application listener.</p>
         </Card>
       ) : (

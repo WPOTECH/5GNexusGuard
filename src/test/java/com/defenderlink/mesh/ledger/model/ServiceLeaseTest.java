@@ -51,6 +51,24 @@ class ServiceLeaseTest {
         assertFalse(ServiceLease.verified(new ServiceRevoke(id, "echo", "operator", at, legacy.sign())));
     }
 
+    @Test
+    void dualTransportModeAndDestinationPortAreSigned() throws Exception {
+        var owner = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        String id = nodeId(owner);
+        var peers = List.of("b".repeat(64));
+        var at = Instant.parse("2030-01-01T00:00:00Z");
+        var policy = new ServicePolicy(true, null, null, at.plusSeconds(60), ServiceLease.DUAL_TUNNEL);
+        var draft = new ServiceExpose(id, "echo", "tcp", ServiceLease.NATIVE_BIND, 8080, peers, policy, at, null);
+        byte[] signature = sign(owner, draft);
+        assertTrue(ServiceLease.verified(new ServiceExpose(id, "echo", "tcp", draft.localBind(), 8080,
+                peers, policy, at, signature)));
+        var changed = new ServicePolicy(true, null, null, at.plusSeconds(60), ServiceLease.STANDARD);
+        var standard = new ServiceExpose(id, "echo", "tcp", "127.0.0.1:8080", 8080, peers, changed, at, signature);
+        assertFalse(ServiceLease.verified(standard));
+        assertFalse(ServiceLease.verified(new ServiceExpose(id, "echo", "tcp", draft.localBind(), 8081,
+                peers, policy, at, signature)));
+    }
+
     private static byte[] sign(KeyPair keys, LedgerEntry entry) throws Exception {
         var signature = Signature.getInstance("Ed25519");
         signature.initSign(keys.getPrivate());

@@ -15,6 +15,7 @@ export interface NodeRecord {
 }
 
 export interface ServicePolicy {
+  accessMode?: "STANDARD" | "DUAL_TUNNEL" | null;
   encrypted: boolean;
   maxBandwidth: string | null;
   maxConcurrentConns: number | null;
@@ -96,6 +97,7 @@ export interface RegisterRequest {
 }
 
 export interface ExposeRequest {
+  accessMode?: "STANDARD" | "DUAL_TUNNEL";
   serviceId: string;
   protocol: string;
   localBind: string;

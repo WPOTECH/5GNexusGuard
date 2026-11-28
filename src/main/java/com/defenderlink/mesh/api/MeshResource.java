@@ -132,7 +132,7 @@ public class MeshResource {
         try {
             if (req == null) return error(400, "Service configuration is required.");
             ServiceRecord svc = registry.exposeService(
-                    req.serviceId(), req.protocol(), req.localBind(), req.allowedNodes(), req.leaseMinutes());
+                    req.serviceId(), req.protocol(), req.localBind(), req.allowedNodes(), req.leaseMinutes(), req.accessMode());
             return Response.accepted(Map.of("status", "submitted", "serviceId", svc.serviceId(),
                     "assignedPort", svc.assignedPort(), "expiresAt", svc.policy().expiresAt())).build();
         } catch (IllegalArgumentException invalid) {
@@ -351,7 +351,7 @@ public class MeshResource {
     public record RegisterRequest(List<String> endpoints, List<String> capabilities,
                                    String displayName) {}
     public record ExposeRequest(String serviceId, String protocol, String localBind,
-                                 List<String> allowedNodes, Integer leaseMinutes) {}
+                                 List<String> allowedNodes, Integer leaseMinutes, String accessMode) {}
     public record RevokeRequest(String reason) {}
 
 

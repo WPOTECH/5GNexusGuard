@@ -14,6 +14,11 @@ import java.util.List;
 
 /** Canonical owner-signed service scope carried in the existing ledger entries. */
 public final class ServiceLease {
+    public static final String STANDARD = "STANDARD";
+    public static final String DUAL_TUNNEL = "DUAL_TUNNEL";
+    public static final String NATIVE_BIND = "10.80.0.2:8080";
+    public static final String NATIVE_RESOURCE = "tcp:" + NATIVE_BIND;
+
     private ServiceLease() {}
 
     public static byte[] signingBytes(LedgerEntry entry) {
@@ -32,9 +37,10 @@ public final class ServiceLease {
             if (!nodeId(entry.authorNodeId()) || entry.signature() == null || entry.signature().length != 64) return false;
             boolean valid = switch (entry) {
                 case ServiceExpose e -> serviceId(e.serviceId()) && "tcp".equals(e.protocol())
-                        && localResource(e.localBind()) && port(e.assignedPort()) && peers(e.allowedNodes())
+                        && validResource(e.localBind(), e.assignedPort(), e.policy()) && peers(e.allowedNodes())
                         && validWindow(e.policy(), e.timestamp());
-                case ServiceUpdate e -> serviceId(e.serviceId()) && peers(e.allowedNodes()) && validWindow(e.policy(), e.timestamp());
+                case ServiceUpdate e -> serviceId(e.serviceId()) && peers(e.allowedNodes()) && validWindow(e.policy(), e.timestamp())
+                        && STANDARD.equals(mode(e.policy()));
                 case ServiceRevoke e -> serviceId(e.serviceId()) && e.reason() != null && e.reason().length() <= 160;
                 default -> false;
             };
@@ -46,10 +52,31 @@ public final class ServiceLease {
     }
 
     public static boolean permits(ServiceRecord service, String owner, String peer, Instant now) {
+        return permitsMode(service, owner, peer, now, STANDARD);
+    }
+
+    public static boolean permitsNative(ServiceRecord service, String owner, String peer, Instant now) {
+        return permitsMode(service, owner, peer, now, DUAL_TUNNEL);
+    }
+
+    public static String mode(ServicePolicy policy) {
+        return policy == null || policy.accessMode() == null ? STANDARD : policy.accessMode();
+    }
+
+    private static boolean permitsMode(ServiceRecord service, String owner, String peer, Instant now, String requiredMode) {
         return service != null && service.active() && owner.equals(service.ownerNodeId())
-                && "tcp".equals(service.protocol()) && localResource(service.localBind())
-                && boundedPolicy(service.policy()) && now.isBefore(service.policy().expiresAt())
-                && service.allowedNodes().contains(peer);
+                && "tcp".equals(service.protocol()) && boundedPolicy(service.policy())
+                && requiredMode.equals(mode(service.policy()))
+                && validResource(service.localBind(), service.assignedPort(), service.policy())
+                && now.isBefore(service.policy().expiresAt()) && service.allowedNodes().contains(peer);
+    }
+
+    private static boolean validResource(String bind, int port, ServicePolicy policy) {
+        return switch (mode(policy)) {
+            case STANDARD -> localResource(bind) && port(port);
+            case DUAL_TUNNEL -> NATIVE_BIND.equals(bind) && port == 8080;
+            default -> false;
+        };
     }
 
     public static boolean serviceId(String value) { return value != null && value.matches("[a-zA-Z0-9._-]{1,64}"); }
@@ -76,7 +103,12 @@ public final class ServiceLease {
     }
 
     private static byte[] policy(ServicePolicy policy) {
-        return fields(policy.encrypted(), policy.maxBandwidth(), policy.maxConcurrentConns(), policy.expiresAt().toString());
+        if (policy.accessMode() == null) {
+            // Keep the canonical bytes of already authenticated STANDARD records.
+            return fields(policy.encrypted(), policy.maxBandwidth(), policy.maxConcurrentConns(), policy.expiresAt().toString());
+        }
+        return fields(policy.encrypted(), policy.maxBandwidth(), policy.maxConcurrentConns(),
+                policy.expiresAt().toString(), policy.accessMode());
     }
 
     public static byte[] fields(Object... values) {

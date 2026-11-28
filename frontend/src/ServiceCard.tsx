@@ -15,6 +15,7 @@ interface Props {
 
 export function ServiceCard({ svc, isMine, onConnect, onRevoke, canConnect, onReauthorize }: Props) {
   const [confirmRevoke, setConfirmRevoke] = useState(false);
+  const nativeLease = svc.policy?.accessMode === 'DUAL_TUNNEL';
   const expiry = svc.policy?.expiresAt;
   const current = svc.active && !!expiry && Date.parse(expiry) > Date.now();
 
@@ -35,6 +36,7 @@ export function ServiceCard({ svc, isMine, onConnect, onRevoke, canConnect, onRe
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 10 }}>
+        <InfoRow label="Connection mode" value={nativeLease ? 'DUAL_TUNNEL' : 'STANDARD'} />
         <InfoRow label="Local bind" value={svc.localBind} />
         <InfoRow label="Signed egress port" value={svc.assignedPort} />
         <InfoRow label="Allowed peers" value={svc.allowedNodes?.length || 0} />
@@ -49,7 +51,7 @@ export function ServiceCard({ svc, isMine, onConnect, onRevoke, canConnect, onRe
       )}
 
       <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
-        {!isMine && current && canConnect && (
+        {!isMine && current && canConnect && !nativeLease && (
           <Btn small variant="primary" onClick={() => onConnect(svc.serviceId)}>
             Activate STANDARD
           </Btn>

@@ -6,6 +6,7 @@ import com.defenderlink.mesh.proxy.EgressProxy;
 import com.defenderlink.mesh.tunnel.TunnelManager;
 import com.defenderlink.mesh.tunnel.TunnelManager.ActiveTunnel;
 import com.defenderlink.mesh.tunnel.WireGuardProbe;
+import com.defenderlink.mesh.tunnel.nativeaccess.NativePolicyExporter;
 import io.quarkus.security.credential.CertificateCredential;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.annotation.security.RolesAllowed;
@@ -29,6 +30,7 @@ import java.util.Map;
 @RolesAllowed("mesh-admin")
 public class TunnelObservationsResource {
     @Inject TunnelManager tunnels;
+    @Inject NativePolicyExporter nativeExporter;
     @Inject LedgerStore ledger;
     @Inject EgressProxy egress;
     @Inject NodeIdentity local;
@@ -43,6 +45,14 @@ public class TunnelObservationsResource {
         var rows = tunnels.getActiveTunnels().entrySet().stream().sorted(Map.Entry.comparingByKey())
                 .map(entry -> inspect(entry.getKey(), entry.getValue())).toList();
         return Response.ok(rows).header("Cache-Control", "no-store").build();
+    }
+
+    @GET
+    @Path("/native-exporter")
+    public Response nativeExporterStatus() {
+        Response denied = requireAdministrator();
+        if (denied != null) return denied;
+        return Response.ok(nativeExporter.status()).header("Cache-Control", "no-store").build();
     }
 
     @POST

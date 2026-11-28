@@ -71,6 +71,9 @@ def test(root):
         call(CONTACTS, "POST", contact, 403, headers=dict(mutation, Origin="https://unrelated.invalid"))
         call(CONTACTS, "POST", dict(contact, nodeId="0" * 64), 400, headers=mutation)
         denied_without_certificate(TUNNELS)
+        denied_without_certificate(TUNNELS + "/native-exporter")
+        call(TUNNELS + "/native-exporter", expected=403, context=viewer_context)
+        assert json.loads(call(TUNNELS + "/native-exporter"))["state"] == "DISABLED"
         call(TUNNELS + "/disconnect", "POST", {"id": "conn:not-a-tunnel"}, 403, viewer_context, mutation)
         call(TUNNELS + "/disconnect", "POST", {"id": "conn:not-a-tunnel"}, 404, headers=mutation)
         assert json.loads(call(TUNNELS)) == []
@@ -102,10 +105,15 @@ def test(root):
             expect(page.get_by_text("No STANDARD tunnels are tracked", exact=False)).to_be_visible()
             page.get_by_label("Connection mode").select_option("DUAL_TUNNEL")
             expect(page.get_by_role("heading", name="DUAL_TUNNEL administration unavailable")).to_be_visible()
+            expect(page.get_by_role("status").filter(has_text="Native authorization exporter · Disabled")).to_be_visible()
             page.get_by_role("button", name="Services", exact=True).click()
             page.get_by_role("button", name="+ Expose Service", exact=True).click()
-            expect(page.get_by_text("Authorize a STANDARD TCP service", exact=False)).to_be_visible()
+            expect(page.get_by_text("Authorize a TCP service", exact=False)).to_be_visible()
             expect(page.get_by_label("Lease duration in minutes")).to_have_value("60")
+            expect(page.get_by_label("Service connection mode")).to_have_value("STANDARD")
+            page.get_by_label("Service connection mode").select_option("DUAL_TUNNEL")
+            expect(page.get_by_placeholder("127.0.0.1:5432")).to_have_value("10.80.0.2:8080")
+            assert page.get_by_placeholder("127.0.0.1:5432").get_attribute("readonly") is not None
             expect(page.get_by_role("button", name="◆ Expose Service", exact=True)).to_be_disabled()
             browser.close()
         print("PASS Chromium contact import, filtering, tunnel mode visibility and bounded STANDARD lease form")

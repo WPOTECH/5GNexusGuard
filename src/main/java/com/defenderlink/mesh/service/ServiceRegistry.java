@@ -22,10 +22,15 @@ public class ServiceRegistry {
     private final AtomicInteger nextProxyPort = new AtomicInteger(15000);
 
     public synchronized ServiceRecord exposeService(String id, String protocol, String bind,
-                                                      List<String> peers, Integer leaseMinutes) {
-        if (!ServiceLease.serviceId(id) || !"tcp".equals(protocol) || !ServiceLease.localResource(bind)
+                                                      List<String> peers, Integer leaseMinutes, String requestedMode) {
+        boolean nativeAccess = ServiceLease.DUAL_TUNNEL.equals(requestedMode);
+        if (requestedMode != null && !nativeAccess && !ServiceLease.STANDARD.equals(requestedMode)) {
+            throw new IllegalArgumentException("Choose STANDARD or DUAL_TUNNEL.");
+        }
+        boolean validResource = nativeAccess ? ServiceLease.NATIVE_BIND.equals(bind) : ServiceLease.localResource(bind);
+        if (!ServiceLease.serviceId(id) || !"tcp".equals(protocol) || !validResource
                 || !ServiceLease.peers(peers) || peers.isEmpty()) {
-            throw new IllegalArgumentException("Choose a service ID, a TCP port on 127.0.0.1, and one or more registered peers.");
+            throw new IllegalArgumentException("Choose a service ID, the resource address supported by this mode, and registered peers.");
         }
         if (leaseMinutes == null || leaseMinutes < 1 || leaseMinutes > 1440) {
             throw new IllegalArgumentException("Choose a lease of 1 to 1440 minutes.");
@@ -38,10 +43,14 @@ public class ServiceRegistry {
         if (previous != null && !owner.equals(previous.ownerNodeId())) {
             throw new IllegalArgumentException("This service ID belongs to another node.");
         }
+        String mode = nativeAccess ? ServiceLease.DUAL_TUNNEL : ServiceLease.STANDARD;
+        if (previous != null && !mode.equals(ServiceLease.mode(previous.policy()))) {
+            throw new IllegalArgumentException("A service ID cannot be republished in another mode.");
+        }
         var now = Instant.now();
-        int port = previous == null ? nextProxyPort.getAndIncrement() : previous.assignedPort();
+        int port = nativeAccess ? 8080 : previous == null ? nextProxyPort.getAndIncrement() : previous.assignedPort();
         if (!ServiceLease.port(port)) throw new IllegalStateException("Service port capacity exhausted.");
-        var policy = new ServicePolicy(true, null, null, now.plusSeconds(60L * leaseMinutes));
+        var policy = new ServicePolicy(true, null, null, now.plusSeconds(60L * leaseMinutes), nativeAccess ? mode : null);
         peers = List.copyOf(peers);
         var draft = new ServiceExpose(owner, id, protocol, bind, port, peers, policy, now, null);
         var entry = new ServiceExpose(owner, id, protocol, bind, port, peers, policy, now,

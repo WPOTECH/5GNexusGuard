@@ -124,8 +124,13 @@ public sealed interface LedgerEntry {
             boolean encrypted,             // always true for ZTA, but explicit
             String maxBandwidth,           // e.g. "100mbps" (enforced at WireGuard level)
             Integer maxConcurrentConns,
-            Instant expiresAt              // optional TTL for temporary access
+            Instant expiresAt,             // TTL for temporary access
+            String accessMode              // absent on existing signed STANDARD leases
     ) {
+        public ServicePolicy(boolean encrypted, String maxBandwidth, Integer maxConcurrentConns, Instant expiresAt) {
+            this(encrypted, maxBandwidth, maxConcurrentConns, expiresAt, null);
+        }
+
         public static ServicePolicy defaults() {
             return new ServicePolicy(true, null, null, null);
         }

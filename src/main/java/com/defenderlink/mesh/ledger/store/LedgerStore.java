@@ -327,6 +327,13 @@ public class LedgerStore {
         if (previous != null && (!entry.authorNodeId().equals(previous.authorNodeId())
                 || !entry.timestamp().isAfter(previous.timestamp()))) return;
         if (previous == null && !(entry instanceof ServiceExpose)) return;
+        var current = services.get(id);
+        if (current != null) {
+            // A service ID cannot be republished in a different transport mode.
+            if (entry instanceof ServiceExpose expose
+                    && !ServiceLease.mode(current.policy()).equals(ServiceLease.mode(expose.policy()))) return;
+            if (entry instanceof ServiceUpdate && !ServiceLease.STANDARD.equals(ServiceLease.mode(current.policy()))) return;
+        }
 
         switch (entry) {
             case ServiceExpose expose -> services.put(id, new ServiceRecord(id, expose.authorNodeId(),

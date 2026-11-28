@@ -77,7 +77,10 @@ interface ExposeProps {
 
 export function ExposeServiceModal({ isOpen, onClose, onSubmit, nodes, myNodeId, previous }: ExposeProps) {
   const [svcId, setSvcId] = useState(previous?.serviceId ?? '');
+  const [mode, setMode] = useState<'STANDARD' | 'DUAL_TUNNEL'>(previous?.policy?.accessMode ?? 'STANDARD');
+  const nativeLease = mode === 'DUAL_TUNNEL';
   const [localBind, setLocalBind] = useState(previous?.localBind ?? '');
+  const resource = nativeLease ? "10.80.0.2:8080" : localBind;
   const [allowed, setAllowed] = useState<string[]>(previous?.allowedNodes ?? []);
   const [leaseMinutes, setLeaseMinutes] = useState(60);
   const [loading, setLoading] = useState(false);
@@ -92,8 +95,8 @@ export function ExposeServiceModal({ isOpen, onClose, onSubmit, nodes, myNodeId,
     setLoading(true);
     setError('');
     try {
-      await onSubmit({ serviceId: svcId, protocol: 'tcp', localBind, allowedNodes: allowed.filter(id => otherNodes.some(n => n.nodeId === id)), leaseMinutes });
-      setSvcId(''); setLocalBind(''); setAllowed([]); onClose();
+      await onSubmit({ serviceId: svcId, protocol: 'tcp', localBind: resource, accessMode: mode, allowedNodes: allowed.filter(id => otherNodes.some(n => n.nodeId === id)), leaseMinutes });
+      setSvcId(''); setLocalBind(''); setMode('STANDARD'); setAllowed([]); onClose();
     } catch (e: any) {
       setError(e.message || 'Expose failed');
     } finally {
@@ -102,7 +105,7 @@ export function ExposeServiceModal({ isOpen, onClose, onSubmit, nodes, myNodeId,
   };
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title={previous ? "Issue replacement service lease" : "Authorize a STANDARD TCP service"}>
+    <Modal isOpen={isOpen} onClose={onClose} title={previous ? "Issue replacement service lease" : "Authorize a TCP service"}>
       <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 12 }}>
         <div>
           <Label>Service ID</Label>
@@ -115,8 +118,14 @@ export function ExposeServiceModal({ isOpen, onClose, onSubmit, nodes, myNodeId,
         </div>
       </div>
       <div style={{ height: 14 }} />
+      <Label>Connection mode</Label>
+      <Select aria-label="Service connection mode" value={mode} disabled={!!previous}
+        onChange={e => setMode(e.target.value === 'DUAL_TUNNEL' ? 'DUAL_TUNNEL' : 'STANDARD')}>
+        <option value="STANDARD">STANDARD · WireGuard</option>
+        <option value="DUAL_TUNNEL">DUAL_TUNNEL · isolated exporter</option>
+      </Select>
       <Label>Local bind address (where the service runs)</Label>
-      <Input placeholder="127.0.0.1:5432" value={localBind} onChange={e => setLocalBind(e.target.value)} />
+      <Input placeholder="127.0.0.1:5432" value={resource} readOnly={nativeLease} onChange={e => setLocalBind(e.target.value)} />
       <div style={{ height: 14 }} />
       <Label>Authorized peers (click to toggle)</Label>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4, minHeight: 32 }}>
@@ -136,13 +145,14 @@ export function ExposeServiceModal({ isOpen, onClose, onSubmit, nodes, myNodeId,
         )}
       </div>
       <HintBox>
-        The owner signs a time-bounded lease for the selected peers and loopback TCP resource.
-        Each connector must negotiate a fresh WireGuard link for the new lease.
+        {nativeLease
+          ? 'This signs a lease for the fixed isolated resource. Export also requires a fresh native supervisor challenge and a signed operator approval.'
+          : 'The owner signs a time-bounded lease for the selected peers and loopback TCP resource. Each connector must negotiate a fresh WireGuard link for the new lease.'}
       </HintBox>
       {error && <div style={{ marginTop: 10, fontSize: 10, color: T.danger }}>{error}</div>}
       <ModalActions>
         <Btn variant="ghost" onClick={onClose}>Cancel</Btn>
-        <Btn variant="primary" onClick={submit} disabled={loading || !svcId || !localBind || !otherNodes.some(n => allowed.includes(n.nodeId)) || leaseMinutes < 1 || leaseMinutes > 1440}>
+        <Btn variant="primary" onClick={submit} disabled={loading || !svcId || !resource || !otherNodes.some(n => allowed.includes(n.nodeId)) || leaseMinutes < 1 || leaseMinutes > 1440}>
           {loading ? 'Submitting...' : '\u25C6 Expose Service'}
         </Btn>
       </ModalActions>

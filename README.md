@@ -328,3 +328,27 @@ MIT License — see [LICENSE](LICENSE)
 ---
 
 *No controller. No cloud. No trust by default.*
+
+### Isolated DUAL_TUNNEL authorization exporter
+
+The application can sign a V2 supervisor envelope for the existing isolated
+TCP resource at `10.80.0.2:8080`. Create a DUAL_TUNNEL service lease for a
+registered peer in the dashboard. The mode and resource are covered by the
+owner signature. Existing STANDARD lease signatures retain their format.
+
+The exporter is disabled by default. For an isolated deployment configure
+`mesh.native.v2.directory` (absolute private directory, mode 0700),
+`mesh.native.v2.operator-key` and `mesh.native.v2.supervisor-key` (distinct raw
+Ed25519 public keys in hex), `mesh.native.service-id`, and
+`mesh.native.client-node-id`. The application reads the signed
+`challenge.json` and `approval.json` files as its own Unix user and publishes
+the node-countersigned envelope to an empty `inbox.json` slot. It checks the
+live ledger lease again before export and retains the operator's original
+boot-time deadline. A pending inbox operation takes precedence. Exporter
+status is visible in Tunnels with a mesh administrator client certificate.
+
+Tunnel activation requires an independently installed, compatible supervisor
+and kernel publisher. The historical isolated supervisor and the publisher on
+this branch currently use different contracts. The dashboard therefore
+exposes authorization preparation and exporter status only. Managed HTTPS
+credentials remain scoped to the HTTPS listener.
