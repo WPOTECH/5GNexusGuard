@@ -358,6 +358,13 @@ The add-on invokes its pinned, unattached `health_control` through
 the owned tunnel topology. The original reconstruction harness and its
 artifacts stay separate.
 
+On Linux with Python `cryptography` installed, run the unprivileged
+Java-to-native inbox regression with
+`mvn -Dmesh.test.native-ipc=true -Dtest=NativeV2InboxTest test` from a clean build
+directory. The test exercises the native receiver's acceptance, signed revoke,
+and replay denial across restart with ephemeral keys. AA attestation is
+unavailable in this test, so the controller must keep access denied.
+
 The dashboard exposes authorization preparation and exporter status.
 Two-node packet acceptance, interactive tunnel lifecycle, and Vault activation
 of AA and strongSwan credentials are separate from HTTPS PKI support.

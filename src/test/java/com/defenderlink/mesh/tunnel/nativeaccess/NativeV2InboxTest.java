@@ -1,9 +1,13 @@
 package com.defenderlink.mesh.tunnel.nativeaccess;
 
 import com.defenderlink.mesh.identity.NodeIdentity;
+import com.defenderlink.mesh.ledger.model.LedgerEntry.ServicePolicy;
 import com.defenderlink.mesh.ledger.model.ServiceLease;
+import com.defenderlink.mesh.ledger.store.LedgerStore.ServiceRecord;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.FileAlreadyExistsException;
@@ -13,10 +17,13 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Signature;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -58,6 +65,54 @@ class NativeV2InboxTest {
         assertThrows(SecurityException.class, () -> fixture.inbox((payload, now) -> calls.getAndIncrement() == 0).poll(temporary));
         assertEquals(2, calls.get());
         assertFalse(Files.exists(temporary.resolve("inbox.json")));
+    }
+
+    @Test
+    @Timeout(15)
+    @EnabledIfSystemProperty(named = "mesh.test.native-ipc", matches = "true")
+    void nativeControllerConsumesJavaInboxAndRejectsReplayAfterRevocation() throws Exception {
+        Files.setPosixFilePermissions(temporary, PosixFilePermissions.fromString("rwx------"));
+        var generator = KeyPairGenerator.getInstance("Ed25519");
+        var node = generator.generateKeyPair();
+        var operator = generator.generateKeyPair();
+        var supervisor = generator.generateKeyPair();
+        String owner = HexFormat.of().formatHex(raw(node));
+        var processBuilder = new ProcessBuilder("/usr/bin/python3", "-B",
+                "src/test/resources/native/inbox_consumer.py", temporary.toString());
+        processBuilder.environment().put("PYTHONPATH", Path.of("scripts/ipsec-dual/isolated_runtime")
+                .toAbsolutePath().toString());
+        var process = processBuilder.redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        try (var input = process.outputWriter(); var output = process.inputReader()) {
+            input.write(JSON.writeValueAsString(Map.of("owner", owner, "peer", PEER,
+                    "operator", Base64.getEncoder().encodeToString(operator.getPrivate().getEncoded()),
+                    "supervisor", Base64.getEncoder().encodeToString(supervisor.getPrivate().getEncoded()))));
+            input.newLine();
+            input.flush();
+            assertEquals("READY", output.readLine());
+            var challenge = JSON.readTree(NativeV2Inbox.read(temporary.resolve("challenge.json")));
+            long now = NativeV2Inbox.boottime();
+            var payload = new NativeIssuanceV2.Payload(2, "IKEV2_ESP_WIREGUARD", "echo", PEER, owner,
+                    challenge.required("bootId").asText(), challenge.required("nonce").asText(), 2,
+                    now, now + 3_000_000_000L, ServiceLease.NATIVE_RESOURCE, "2".repeat(32),
+                    HexFormat.of().formatHex(raw(operator)));
+            privateFile("approval.json", Map.of("payload", payload, "operatorSignature",
+                    Base64.getEncoder().encodeToString(sign(operator, NativeIssuanceV2.canonical(payload)))));
+            var fixture = new Fixture(node, operator, supervisor, payload);
+            var wall = Instant.now();
+            var policy = new ServicePolicy(
+                    true, null, null, wall.plusSeconds(30), ServiceLease.DUAL_TUNNEL);
+            var lease = new ServiceRecord(
+                    "echo", owner, "tcp", ServiceLease.NATIVE_BIND, 8080, List.of(PEER), policy, wall, true);
+            assertTrue(fixture.inbox((approval, sample) -> NativePolicyExporter.withinLease(
+                    lease, approval, sample, Instant.now(), true, true)).poll(temporary));
+            input.write("PUBLISHED");
+            input.newLine();
+            input.flush();
+            assertTrue(process.waitFor(5, TimeUnit.SECONDS), "native controller did not finish");
+            assertEquals(0, process.exitValue());
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+        }
     }
 
     private Fixture setup() throws Exception {
