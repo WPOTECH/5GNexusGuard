@@ -114,4 +114,16 @@ export interface ConnectResponse {
   remoteEndpoint: string;
 }
 
-export type ViewId = 'overview' | 'nodes' | 'services' | 'tunnels' | 'ledger';
+export interface LocalIdentity {
+  nodeId: string;
+  publicKey: string;
+}
+
+export interface CertificateStatus {
+  label: string;
+  state: 'VALID' | 'RENEWAL_DUE' | 'EXPIRED' | 'NOT_YET_VALID' | 'UNAVAILABLE';
+  notBefore: string | null;
+  notAfter: string | null;
+}
+
+export type ViewId = 'overview' | 'security' | 'nodes' | 'services' | 'tunnels' | 'ledger';

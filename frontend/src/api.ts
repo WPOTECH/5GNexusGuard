@@ -1,13 +1,13 @@
 import type {
   MeshStatus, NodeRecord, ServiceRecord, ActiveTunnel,
   Block, PeerInfo, RegisterRequest, ExposeRequest,
-  RevokeRequest, ConnectResponse,
+  RevokeRequest, ConnectResponse, LocalIdentity, CertificateStatus,
 } from './types';
 
 const BASE = '/api';
 
-async function get<T>(path: string): Promise<T> {
-  const res = await fetch(BASE + path);
+async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(BASE + path, { signal });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
     throw new Error(err.error || `HTTP ${res.status}`);
@@ -40,7 +40,9 @@ async function del<T>(path: string): Promise<T> {
 export const api = {
   // Status
   getStatus: () => get<MeshStatus>('/status'),
-  getIdentity: () => get<{ nodeId: string; publicKey: string }>('/identity'),
+  getIdentity: (signal?: AbortSignal) => get<LocalIdentity>('/identity', signal),
+  getCertificateStatus: (signal?: AbortSignal) =>
+    get<CertificateStatus[]>('/security/certificates', signal),
 
   // Nodes
   listNodes: () => get<NodeRecord[]>('/nodes'),

@@ -157,6 +157,22 @@ sudo java -Dmesh.node.public-endpoint=YOUR_IP:51820 \
           -jar target/defenderlink-mesh-*-runner.jar
 ```
 
+### Security dashboard
+
+Open **Security** to view the local node ID and Ed25519 public key. To monitor
+X.509 expiry, configure comma-separated labels and absolute paths to PEM or DER
+certificate files readable by the application, for example:
+
+```properties
+mesh.security.certificate-files=Gateway=/etc/5gnexusguard/gateway.pem,Enrollment CA=/etc/5gnexusguard/enrollment-ca.pem
+```
+
+Use one certificate per entry. Only the certificate label, validity dates and
+status are returned. Keep labels appropriate for readers of the management API.
+The dashboard flags certificates expiring within 30 days and detects renewed
+files on refresh. The validity display uses the certificate dates and does not
+perform trust-chain or revocation checks.
+
 ---
 
 ## Quick Start: Two-Node Setup

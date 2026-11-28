@@ -10,10 +10,12 @@ import {
 import { NodeCard } from './NodeCard';
 import { ServiceCard } from './ServiceCard';
 import { TunnelCard } from './TunnelCard';
+import { SecurityView } from './SecurityView';
 import { RegisterNodeModal, ExposeServiceModal } from './Modals';
 
 const VIEWS: { id: ViewId; label: string }[] = [
   { id: 'overview', label: 'Overview' },
+  { id: 'security', label: 'Security' },
   { id: 'nodes', label: 'Nodes' },
   { id: 'services', label: 'Services' },
   { id: 'tunnels', label: 'Tunnels' },
@@ -289,6 +291,8 @@ export default function App() {
               )}
             </>
           )}
+
+          {view === 'security' && <SecurityView />}
 
           {/* ═══ NODES ═══ */}
           {view === 'nodes' && (

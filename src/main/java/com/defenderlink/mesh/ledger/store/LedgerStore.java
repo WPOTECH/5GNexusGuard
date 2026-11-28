@@ -45,8 +45,8 @@ public class LedgerStore {
     @ConfigProperty(name = "mesh.ledger.data-dir")
     String ledgerDataDir;
 
-    @ConfigProperty(name = "mesh.license.key", defaultValue = "")
-    String licenseKey;
+    @ConfigProperty(name = "mesh.license.key")
+    Optional<String> configuredLicenseKey;
 
     @ConfigProperty(name = "mesh.node.max-free", defaultValue = "3")
     int maxFreeNodes;
@@ -238,7 +238,8 @@ public class LedgerStore {
     }
 
     private void validateNodeLimit() {
-        boolean isFree       = licenseKey == null || licenseKey.isBlank();
+        String licenseKey = configuredLicenseKey.orElse("");
+        boolean isFree       = licenseKey.isBlank();
         boolean isPro        = !isFree && licenseKey.startsWith("dl_pro_");
         boolean isEnterprise = !isFree && licenseKey.startsWith("dl_ent_");
 
