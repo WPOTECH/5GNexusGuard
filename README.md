@@ -347,8 +347,17 @@ live ledger lease again before export and retains the operator's original
 boot-time deadline. A pending inbox operation takes precedence. Exporter
 status is visible in Tunnels with a mesh administrator client certificate.
 
-Tunnel activation requires an independently installed, compatible supervisor
-and kernel publisher. The historical isolated supervisor and the publisher on
-this branch currently use different contracts. The dashboard therefore
-exposes authorization preparation and exporter status only. Managed HTTPS
-credentials remain scoped to the HTTPS listener.
+The optional isolated native add-on pairs the historical supervisor with its
+matching atomic BPF program and publisher. Build it using
+`bash packaging/build-native-deb.sh /absolute/new/output` with the reviewed
+compiler image already present. Build output includes the package SHA-256.
+Installation is intended for a disposable KVM guest with no NIC, armed for
+its current boot only. Services require explicit operator provisioning.
+The add-on invokes its pinned, unattached `health_control` through
+`BPF_PROG_TEST_RUN` and attaches only `wg_ingress` and `resource_ingress` to
+the owned tunnel topology. The original reconstruction harness and its
+artifacts stay separate.
+
+The dashboard exposes authorization preparation and exporter status.
+Two-node packet acceptance, interactive tunnel lifecycle, and Vault activation
+of AA and strongSwan credentials are separate from HTTPS PKI support.
