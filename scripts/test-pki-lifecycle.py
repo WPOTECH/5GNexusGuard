@@ -128,7 +128,7 @@ def test_unconfigured(jar, root):
 
 @contextlib.contextmanager
 def security_page(base, credentials):
-    from playwright.sync_api import expect, sync_playwright
+    from playwright.sync_api import Error, expect, sync_playwright
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=os.environ.get("PKI_CHROMIUM"))
         context = browser.new_context(ignore_https_errors=True, client_certificates=[{
@@ -136,7 +136,14 @@ def security_page(base, credentials):
         }])
         context.route("https://fonts.googleapis.com/**", lambda route: route.abort())
         page = context.new_page()
-        page.goto(base)
+        for attempt in range(3):
+            try:
+                page.goto(base)
+                break
+            except Error as error:
+                if "ERR_NETWORK_CHANGED" not in str(error) or attempt == 2:
+                    raise
+                time.sleep(.25)
         page.get_by_role("button", name="Security", exact=True).click()
         expect(page.get_by_text("Managed HTTPS certificate", exact=True)).to_be_visible()
         yield page, expect

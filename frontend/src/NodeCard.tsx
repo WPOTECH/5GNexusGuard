@@ -40,7 +40,7 @@ export function NodeCard({ node, onRemove, onRegister, isSelf }: Props) {
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 10 }}>
         <InfoRow label="Endpoints" value={node.endpoints?.join(', ') || '—'} />
         <InfoRow label="Capabilities" value={node.capabilities?.join(', ') || '—'} />
-        <InfoRow label="WG pubkey" value={short(node.wireguardPubkey)} />
+        <InfoRow label="Ledger identity key" value={short(node.wireguardPubkey)} />
         <InfoRow label="Registered" value={node.registered ? ago(node.registeredAt) : '—'} />
       </div>
 
@@ -50,7 +50,7 @@ export function NodeCard({ node, onRemove, onRegister, isSelf }: Props) {
             Register
           </Btn>
         )}
-        {node.registered && (
+        {node.registered && isSelf && (
           confirmRemove ? (
             <>
               <Btn small variant="ghost" onClick={() => setConfirmRemove(false)}>Cancel</Btn>

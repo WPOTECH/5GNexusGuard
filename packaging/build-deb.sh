@@ -96,7 +96,7 @@ Version: ${VERSION}
 Section: net
 Priority: optional
 Architecture: ${ARCH}
-Depends: openjdk-24-jre-headless | openjdk-21-jre-headless, wireguard-tools
+Depends: openjdk-24-jre-headless | openjdk-21-jre-headless, wireguard-tools, iproute2, nftables
 Recommends: wireguard
 Maintainer: WPO Tech <support@wpotech.com>
 Description: 5GNexusGuard - Decentralized Zero Trust Overlay Network

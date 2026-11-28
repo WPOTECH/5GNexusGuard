@@ -1,9 +1,10 @@
 package com.defenderlink.mesh.proxy;
 
 import com.defenderlink.mesh.identity.NodeIdentity;
+import com.defenderlink.mesh.ledger.model.ServiceLease;
 import com.defenderlink.mesh.ledger.store.LedgerStore;
 import com.defenderlink.mesh.ledger.store.LedgerStore.ServiceRecord;
-import io.quarkus.runtime.StartupEvent;
+import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -12,232 +13,192 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.ServerSocket;
-import java.net.Socket;
+import java.net.*;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * Egress proxy — the service-side counterpart to InterceptProxy.
- *
- * For each service THIS node exposes:
- * 1. Listens on the WireGuard tunnel interface for incoming connections
- * 2. Validates the connection came through a legitimate tunnel
- * 3. Forwards traffic to the actual local service (e.g. 127.0.0.1:5432)
- *
- * This runs automatically for all services this node has exposed via the ledger.
- * When a new SERVICE_EXPOSE entry appears in the ledger for this node,
- * the egress proxy starts listening.
- */
+/** Service-side proxy for a negotiated WireGuard peer. */
 @ApplicationScoped
 public class EgressProxy {
-
     private static final Logger log = LoggerFactory.getLogger(EgressProxy.class);
     private static final int BUFFER_SIZE = 8192;
+    private static final long GUARD_INSTALL_BUDGET_MS = 1_000;
 
-    @Inject
-    NodeIdentity identity;
+    @Inject NodeIdentity identity;
+    @Inject LedgerStore ledger;
+    private final Map<String, Binding> bindings = new ConcurrentHashMap<>();
 
-    @Inject
-    LedgerStore ledger;
-
-    private final Map<String, EgressBinding> bindings = new ConcurrentHashMap<>();
-
-    /**
-     * Periodically check for new services this node exposes
-     * and start egress proxies for them.
-     */
-    @Scheduled(every = "5s")
-    void syncEgressBindings() {
-        var myServices = ledger.getServicesByOwner(identity.getNodeId());
-
-        // Start legacy 0.0.0.0 egress for services not yet tunnel-connected
-        for (ServiceRecord svc : myServices) {
-            if (!svc.active()) continue;
-            if (bindings.containsKey(svc.serviceId())) continue;
-            startEgress(svc);
+    @Scheduled(every = "1s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
+    void reconcile() {
+        for (var binding : bindings.values()) {
+            if (!permitted(binding)) stop(binding);
         }
-
-        // Only stop egress for plain serviceId keys (not tunnel-specific keys)
-        bindings.entrySet().removeIf(entry -> {
-            String key = entry.getKey();
-            // Skip tunnel-specific bindings (they contain ':' + IP)
-            if (key.contains(":")) return false;
-            var svc = ledger.getService(key);
-            if (svc.isEmpty() || !svc.get().active()) {
-                entry.getValue().active = false;
-                try { entry.getValue().serverSocket.close(); } catch (Exception ignored) {}
-                log.info("Stopped egress for '{}'", key);
-                return true;
-            }
-            return false;
-        });
     }
 
-    private void startEgress(ServiceRecord service) {
-        String[] bindParts = service.localBind().split(":");
-        String localHost = bindParts.length > 1 ? bindParts[0] : "127.0.0.1";
-        int localPort = Integer.parseInt(bindParts[bindParts.length - 1]);
+    void onStop(@Observes ShutdownEvent ignored) {
+        for (var binding : bindings.values()) stop(binding);
+    }
 
-        // Egress listens on the service's assigned port on 0.0.0.0
-        // (traffic arrives from WireGuard tunnel interface)
-        int listenPort = service.assignedPort();
-
+    public synchronized void startEgressOnInterface(String iface, String local, String peerAddress,
+                                                     String peerId, ServiceRecord service) throws Exception {
+        if (!authorized(service, peerId, Instant.now())) throw new IllegalStateException("Service lease is not authorized.");
+        if (bindings.values().stream().anyMatch(binding -> binding.local.equals(local))) {
+            throw new IllegalStateException("Tunnel address is already in use.");
+        }
+        var listener = new ServerSocket();
+        String table = null;
+        boolean installed = false;
         try {
-            ServerSocket serverSocket = new ServerSocket(listenPort);
-            EgressBinding binding = new EgressBinding(
-                    service.serviceId(), listenPort, localHost, localPort, serverSocket, true);
-            bindings.put(service.serviceId(), binding);
-
-            Thread.ofVirtual()
-                    .name("egress-" + service.serviceId())
-                    .start(() -> acceptLoop(binding));
-
-            log.info("Egress active: :{} → {}:{} for service '{}'",
-                    listenPort, localHost, localPort, service.serviceId());
-
-        } catch (IOException e) {
-            log.error("Failed to start egress for '{}' on port {}",
-                    service.serviceId(), listenPort, e);
+            int port = service.assignedPort();
+            long started = System.nanoTime();
+            long remaining = Duration.between(Instant.now(), service.policy().expiresAt()).toMillis();
+            table = StandardFirewall.install(iface, local, peerAddress, port, remaining - GUARD_INSTALL_BUDGET_MS);
+            if (Duration.ofNanos(System.nanoTime() - started).toMillis() >= GUARD_INSTALL_BUDGET_MS) {
+                throw new IllegalStateException("Kernel guard installation exceeded its reserved lease margin.");
+            }
+            listener.setReuseAddress(true);
+            listener.bind(new InetSocketAddress(local, port));
+            var binding = new Binding(listener, service, local, peerAddress, peerId, table);
+            if (!permitted(binding)) throw new IllegalStateException("The service lease changed during activation.");
+            bindings.put(key(service.serviceId(), local), binding);
+            Thread.ofVirtual().name("standard-egress").start(() -> accept(binding));
+            installed = true;
+        } finally {
+            if (!installed) {
+                close(listener);
+                removeGuard(table);
+            }
         }
     }
 
-    private void stopEgress(String serviceId) {
-        EgressBinding binding = bindings.remove(serviceId);
-        if (binding != null) {
-            binding.active = false;
-            try { binding.serverSocket.close(); } catch (IOException ignored) {}
-            log.info("Stopped egress for '{}'", serviceId);
-        }
+    public synchronized void stopEgressOnInterface(String serviceId, String local) {
+        var binding = bindings.get(key(serviceId, local));
+        if (binding != null) stop(binding);
     }
 
-    private void acceptLoop(EgressBinding binding) {
+    private synchronized void stop(Binding binding) {
+        if (!bindings.remove(key(binding.service.serviceId(), binding.local), binding)) return;
+        binding.active = false;
+        close(binding.listener);
+        binding.sockets.forEach(EgressProxy::close);
+        removeGuard(binding.table);
+    }
+
+    public boolean hasEgress(String serviceId, String local) {
+        var binding = bindings.get(key(serviceId, local));
+        return binding != null && permitted(binding);
+    }
+
+    public boolean guardObserved(String serviceId, String local) {
+        var binding = bindings.get(key(serviceId, local));
+        return binding != null && permitted(binding) && StandardFirewall.present(binding.table);
+    }
+
+    private static String key(String serviceId, String local) { return serviceId + ":" + local; }
+
+    private boolean authorized(ServiceRecord service, String peer, Instant now) {
+        return ServiceLease.permits(service, identity.getNodeId(), peer, now)
+                && ledger.getNode(peer).filter(LedgerStore.NodeRecord::active).isPresent();
+    }
+
+    private boolean permitted(Binding binding) {
+        var current = ledger.getService(binding.service.serviceId()).orElse(null);
+        return binding.active && authorized(current, binding.peerId, Instant.now())
+                && current.equals(binding.service);
+    }
+
+    private void accept(Binding binding) {
         while (binding.active) {
             try {
-                Socket inbound = binding.serverSocket.accept();
-                Thread.ofVirtual()
-                        .name("egress-conn-" + binding.serviceId)
-                        .start(() -> forwardToLocal(inbound, binding));
-            } catch (IOException e) {
-                if (binding.active) log.debug("Egress accept error: {}", e.getMessage());
+                var inbound = binding.listener.accept();
+                if (!binding.peerAddress.equals(inbound.getInetAddress().getHostAddress()) || !permitted(binding)) {
+                    close(inbound);
+                    continue;
+                }
+                binding.sockets.add(inbound);
+                Thread.ofVirtual().name("standard-egress-session").start(() -> forward(inbound, binding));
+            } catch (IOException error) {
+                if (binding.active) {
+                    log.warn("STANDARD listener failed for service {}", binding.service.serviceId());
+                    stop(binding);
+                }
+                return;
             }
         }
     }
 
-    // Add this overload — existing acceptLoop(EgressBinding) can stay untouched
-    private void acceptLoop(EgressBinding b, String bindingKey) {
-        while (b.active) {
+    private void forward(Socket inbound, Binding binding) {
+        try (inbound; var resource = new Socket()) {
+            binding.sockets.add(resource);
             try {
-                Socket inbound = b.serverSocket.accept();
-                Thread.ofVirtual()
-                        .name("egress-conn-" + b.serviceId)
-                        .start(() -> forwardToLocal(inbound, b));
-            } catch (java.io.IOException e) {
-                if (b.active) log.warn("Egress accept error [{}]: {}", bindingKey, e.getMessage());
+                if (!permitted(binding)) return;
+                int port = Integer.parseInt(binding.service.localBind().split(":")[1]);
+                resource.connect(new InetSocketAddress("127.0.0.1", port), 2000);
+                var up = Thread.ofVirtual().start(() -> pipe(inbound, resource, binding));
+                var down = Thread.ofVirtual().start(() -> pipe(resource, inbound, binding));
+                up.join();
+                down.join();
+            } finally {
+                binding.sockets.remove(resource);
             }
-        }
-    }
-
-    private void forwardToLocal(Socket inbound, EgressBinding binding) {
-        try (Socket localSocket = new Socket(binding.localHost, binding.localPort)) {
-            Thread up = Thread.ofVirtual().start(() ->
-                    pipe(inbound, localSocket));
-            Thread down = Thread.ofVirtual().start(() ->
-                    pipe(localSocket, inbound));
-            up.join();
-            down.join();
-        } catch (Exception e) {
-            log.debug("Egress forward failed for '{}': {}", binding.serviceId, e.getMessage());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (IOException ignored) {
         } finally {
-            try { inbound.close(); } catch (IOException ignored) {}
+            binding.sockets.remove(inbound);
         }
     }
 
-    private void pipe(Socket from, Socket to) {
+    private void pipe(Socket from, Socket to, Binding binding) {
         try {
-            InputStream in = from.getInputStream();
-            OutputStream out = to.getOutputStream();
-            byte[] buf = new byte[BUFFER_SIZE];
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                out.write(buf, 0, n);
-                out.flush();
+            var input = from.getInputStream();
+            var output = to.getOutputStream();
+            var data = new byte[BUFFER_SIZE];
+            int length;
+            while (permitted(binding) && (length = input.read(data)) != -1) {
+                if (!permitted(binding)) break;
+                output.write(data, 0, length);
             }
         } catch (IOException ignored) {
         } finally {
-            try { from.shutdownInput(); } catch (IOException ignored) {}
             try { to.shutdownOutput(); } catch (IOException ignored) {}
         }
     }
 
-    public Map<String, EgressBinding> getBindings() {
-        return Map.copyOf(bindings);
+    private static void close(AutoCloseable opened) {
+        try { opened.close(); } catch (Exception ignored) {}
     }
 
-    public static class EgressBinding {
-        public final String serviceId;
-        public final int listenPort;
-        public final String localHost;
-        public final int localPort;
-        public final ServerSocket serverSocket;
-        public volatile boolean active;
-
-        public EgressBinding(String serviceId, int listenPort, String localHost,
-                              int localPort, ServerSocket serverSocket, boolean active) {
-            this.serviceId = serviceId;
-            this.listenPort = listenPort;
-            this.localHost = localHost;
-            this.localPort = localPort;
-            this.serverSocket = serverSocket;
-            this.active = active;
-        }
-    }
-
-    /**
-     * Called from TunnelManager.createOwnerSideTunnel() after WG interface is up.
-     * Binds egress ONLY on the tunnel interface IP so only WG traffic can reach it.
-     */
-    public int startEgressOnInterface(String tunnelIp, int egressPort,
-                                      String svcHost, int svcPort, String serviceId) {
-
-        String key = serviceId + ":" + tunnelIp;
-        if (bindings.containsKey(key)) {
-            log.info("Egress already active for svc='{}' on {}", serviceId, tunnelIp);
-            return egressPort;
-        }
-
+    private static void removeGuard(String table) {
         try {
-            ServerSocket ss = new ServerSocket();
-            ss.setReuseAddress(true);
-            ss.bind(new java.net.InetSocketAddress(tunnelIp, egressPort));
-
-            EgressBinding b = new EgressBinding(serviceId, egressPort, svcHost, svcPort, ss, true);
-            bindings.put(key, b);
-
-            Thread.ofVirtual().name("egress-" + serviceId + "-" + tunnelIp)
-                    .start(() -> acceptLoop(b, key));
-
-            log.info("Egress bound: {}:{} → {}:{} for svc='{}'",
-                    tunnelIp, egressPort, svcHost, svcPort, serviceId);
-            return egressPort;
-
-        } catch (java.io.IOException e) {
-            throw new RuntimeException(
-                    "Egress bind failed on " + tunnelIp + ":" + egressPort, e);
+            StandardFirewall.remove(table);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (Exception error) {
+            log.warn("Could not remove an owned STANDARD guard. Its expired permit remains closed.");
         }
     }
 
-    /**
-     * Stop a tunnel-specific egress binding. Called from destroyOwnerSideTunnel().
-     */
-    public void stopEgressOnInterface(String serviceId, String tunnelIp) {
-        String key = serviceId + ":" + tunnelIp;
-        EgressBinding b = bindings.remove(key);
-        if (b == null) return;
-        b.active = false;
-        try { b.serverSocket.close(); } catch (java.io.IOException ignored) {}
-        log.info("Stopped egress for svc='{}' on {}", serviceId, tunnelIp);
+    private static final class Binding {
+        final ServerSocket listener;
+        final ServiceRecord service;
+        final String local;
+        final String peerAddress;
+        final String peerId;
+        final String table;
+        final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
+        volatile boolean active = true;
+
+        Binding(ServerSocket listener, ServiceRecord service, String local, String peerAddress, String peerId, String table) {
+            this.listener = listener;
+            this.service = service;
+            this.local = local;
+            this.peerAddress = peerAddress;
+            this.peerId = peerId;
+            this.table = table;
+        }
     }
 }

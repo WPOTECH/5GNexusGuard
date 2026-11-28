@@ -6,6 +6,7 @@ type Observation = {
   id: string; serviceId: string; peerNodeId: string; interfaceName: string; role: string;
   localAddress: string; peerAddress: string; localPort: number; configuredState: string;
   ledgerAccess: 'UNKNOWN' | 'REVOKED' | 'EXPIRED' | 'LISTED' | 'NOT_LISTED'; expiresAt: string | null;
+  kernelGuard: 'REMOTE_OWNER' | 'OBSERVED' | 'UNAVAILABLE';
   wireGuard: {
     status: 'UNAVAILABLE' | 'NO_HANDSHAKE' | 'HANDSHAKE_OBSERVED';
     peerPublicKey: string | null; endpoint: string | null; allowedIps: string | null;
@@ -121,7 +122,9 @@ export function ConnectionsView() {
                   <dt>Transfer bytes</dt><dd>{row.wireGuard.receivedBytes ?? '—'} received · {row.wireGuard.sentBytes ?? '—'} sent</dd>
                   <dt>Ledger access</dt><dd>{admission[row.ledgerAccess]}</dd>
                   <dt>Ledger access expiry</dt><dd>{row.expiresAt ? date(row.expiresAt) : 'None recorded'}</dd>
-                  <dt>Native BPF enforcement</dt><dd>No evidence available from this runtime</dd>
+                  <dt>STANDARD kernel guard</dt><dd>{row.kernelGuard === 'OBSERVED' ? 'Scoped nftables guard observed'
+                    : row.kernelGuard === 'REMOTE_OWNER' ? 'Inspect the owner node' : 'Unavailable'}</dd>
+                  {row.localPort > 0 && <><dt>Local proxy address</dt><dd>127.0.0.1:{row.localPort}</dd></>}
                 </dl>
                 <Btn variant="danger" small disabled={busy || row.wireGuard.status === 'UNAVAILABLE'}
                   onClick={() => disconnect(row)}>Disconnect local tunnel</Btn>

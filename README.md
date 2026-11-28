@@ -197,36 +197,47 @@ protected application delivery.
 
 The application does not expose DUAL_TUNNEL activation or certificate
 configuration from this view. There is no application-connected native
-supervisor for that mode on this branch. The existing STANDARD service path
-also includes a legacy wildcard egress listener. The tunnel observation API
-does not assert protected service enforcement for that path.
+supervisor for that mode on this branch.
 
 ---
 
-## Quick Start: Two-Node Setup
+## Quick Start — two STANDARD nodes
 
-**Node A (service owner — exposes Keycloak):**
-```bash
-# Install and start 5GNexusGuard
-# Open http://NODE_A_IP:8443
-# Click "Register Node", enter your IP:51820 as endpoint
-# Click "Expose Service":
-#   Service ID: keycloak
-#   Protocol: TCP
-#   Local bind: 127.0.0.1:8080
-#   Authorized peers: [Node B]
-```
+Provide each node its reachable `mesh.node.public-endpoint` and access to
+WireGuard, `ip`, and `nft` in its own network namespace. The peer negotiation
+listener is HTTP port 8443 on the trusted mesh network. To administer the nodes,
+configure a separate HTTPS port and map the operator's client certificate to
+`mesh-admin` using the [HTTPS setup guide](docs/managed-https-certificates.md).
+For this setup, keep HTTP negotiation enabled with
+`quarkus.http.insecure-requests=enabled`; administration mutations still require
+the mTLS role. WireGuard transport uses separate negotiated keys.
 
-**Node B (connector — accesses Keycloak):**
-```bash
-# Install and start 5GNexusGuard
-# Open http://NODE_B_IP:8443
-# Click "Register Node"
-# Click "Connect" on the keycloak service card
-# Access Keycloak at http://127.0.0.1:14000
-```
+1. On each node, open the HTTPS dashboard and select **Register Node**. Submit
+   that node's reachable host and WireGuard port.
+2. Wait for both registrations in **Peers**. On the owner open **Services → Expose
+   Service**, select the registered connector, and issue a timed lease for the
+   service's loopback TCP address.
+3. On the connector, choose **Activate STANDARD** on the service card. Use the
+   local proxy address shown in **Tunnels**. Check the actual handshake and ledger
+   expiry there. The owner can inspect its local scoped nftables guard.
+4. To withdraw access, select **Revoke** on the owner's service card and wait for
+   the signed entry to commit. To restore access, choose **Issue new lease** and
+   activate again from the connector.
 
-That's it. No VPN configuration. No certificates. No firewall rules beyond UDP 9450 (gossip) and UDP 51820 (WireGuard).
+Each owner-side listener is created only after authenticated negotiation. Its
+kernel input guard restricts the incoming interface, source address, and signed
+destination address and port. The proxy rechecks the current lease and closes
+sessions when it expires, changes, or is revoked. Disconnection of a local
+tunnel is separate from revocation.
+
+For an upgrade, reissue any legacy service authorizations. The prior service
+record signatures did not cover the complete lease scope and are not accepted
+for forwarding. Current STANDARD leases support IPv4 loopback TCP resources,
+registered peers, and durations from 1 minute to 24 hours.
+
+Run `mvn package` and `bash scripts/run-standard-leases-test.sh` to exercise
+two packaged nodes, real WireGuard TCP, expiry, signed revocation and recovery
+inside disposable network namespaces.
 
 ---
 

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { T } from './theme';
 import { Modal, ModalActions, Label, Input, Select, Btn, HintBox } from './components';
-import type { NodeRecord, RegisterRequest, ExposeRequest } from './types';
+import type { NodeRecord, RegisterRequest, ExposeRequest, ServiceRecord } from './types';
 import { short } from './utils';
 
 /* ═══ Register Node Modal ═══ */
@@ -51,9 +51,8 @@ export function RegisterNodeModal({ isOpen, onClose, onSubmit, prefilledNodeId }
       <Label>WireGuard endpoints (comma-separated)</Label>
       <Input placeholder="192.168.5.104:51820, 10.0.0.1:51820" value={endpoints} onChange={e => setEndpoints(e.target.value)} />
       <HintBox>
-        Register this node in the mesh ledger. Your Ed25519 public key and WireGuard identity
-        are signed and appended to the blockchain. Other nodes will discover your endpoints
-        and can establish encrypted tunnels peer-to-peer.
+        Register this node's Ed25519 identity and advertised endpoint in the mesh ledger.
+        Each WireGuard connection negotiates its own transport public key.
       </HintBox>
       {error && <div style={{ marginTop: 10, fontSize: 10, color: T.danger }}>{error}</div>}
       <ModalActions>
@@ -73,26 +72,27 @@ interface ExposeProps {
   onSubmit: (req: ExposeRequest) => Promise<void>;
   nodes: NodeRecord[];
   myNodeId: string;
+  previous?: ServiceRecord;
 }
 
-export function ExposeServiceModal({ isOpen, onClose, onSubmit, nodes, myNodeId }: ExposeProps) {
-  const [svcId, setSvcId] = useState('');
-  const [protocol, setProtocol] = useState('tcp');
-  const [localBind, setLocalBind] = useState('');
-  const [allowed, setAllowed] = useState<string[]>([]);
+export function ExposeServiceModal({ isOpen, onClose, onSubmit, nodes, myNodeId, previous }: ExposeProps) {
+  const [svcId, setSvcId] = useState(previous?.serviceId ?? '');
+  const [localBind, setLocalBind] = useState(previous?.localBind ?? '');
+  const [allowed, setAllowed] = useState<string[]>(previous?.allowedNodes ?? []);
+  const [leaseMinutes, setLeaseMinutes] = useState(60);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
   const toggleNode = (nid: string) =>
     setAllowed(prev => prev.includes(nid) ? prev.filter(n => n !== nid) : [...prev, nid]);
 
-  const otherNodes = nodes.filter(n => n.active && n.nodeId !== myNodeId);
+  const otherNodes = nodes.filter(n => n.active && n.registered && n.nodeId !== myNodeId);
 
   const submit = async () => {
     setLoading(true);
     setError('');
     try {
-      await onSubmit({ serviceId: svcId, protocol, localBind, allowedNodes: allowed });
+      await onSubmit({ serviceId: svcId, protocol: 'tcp', localBind, allowedNodes: allowed.filter(id => otherNodes.some(n => n.nodeId === id)), leaseMinutes });
       setSvcId(''); setLocalBind(''); setAllowed([]); onClose();
     } catch (e: any) {
       setError(e.message || 'Expose failed');
@@ -102,18 +102,16 @@ export function ExposeServiceModal({ isOpen, onClose, onSubmit, nodes, myNodeId 
   };
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title="Expose service to mesh">
+    <Modal isOpen={isOpen} onClose={onClose} title={previous ? "Issue replacement service lease" : "Authorize a STANDARD TCP service"}>
       <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 12 }}>
         <div>
           <Label>Service ID</Label>
-          <Input placeholder="postgres-prod" value={svcId} onChange={e => setSvcId(e.target.value)} />
+          <Input placeholder="postgres-prod" value={svcId} readOnly={!!previous} onChange={e => setSvcId(e.target.value)} />
         </div>
         <div>
-          <Label>Protocol</Label>
-          <Select value={protocol} onChange={e => setProtocol(e.target.value)} style={{ width: '100%' }}>
-            <option value="tcp">TCP</option>
-            <option value="udp">UDP</option>
-          </Select>
+          <Label>Lease duration in minutes</Label>
+          <Input aria-label="Lease duration in minutes" type="number" min={1} max={1440}
+            value={leaseMinutes} onChange={e => setLeaseMinutes(Number(e.target.value))} />
         </div>
       </div>
       <div style={{ height: 14 }} />
@@ -138,14 +136,13 @@ export function ExposeServiceModal({ isOpen, onClose, onSubmit, nodes, myNodeId 
         )}
       </div>
       <HintBox>
-        Expose a local service to selected peers. Only authorized nodes can establish tunnels
-        to reach it. Each connection gets its own isolated WireGuard interface and keypair.
-        The authorization is recorded in the blockchain ledger and enforced cryptographically.
+        The owner signs a time-bounded lease for the selected peers and loopback TCP resource.
+        Each connector must negotiate a fresh WireGuard link for the new lease.
       </HintBox>
       {error && <div style={{ marginTop: 10, fontSize: 10, color: T.danger }}>{error}</div>}
       <ModalActions>
         <Btn variant="ghost" onClick={onClose}>Cancel</Btn>
-        <Btn variant="primary" onClick={submit} disabled={loading || !svcId || !localBind}>
+        <Btn variant="primary" onClick={submit} disabled={loading || !svcId || !localBind || !otherNodes.some(n => allowed.includes(n.nodeId)) || leaseMinutes < 1 || leaseMinutes > 1440}>
           {loading ? 'Submitting...' : '\u25C6 Expose Service'}
         </Btn>
       </ModalActions>

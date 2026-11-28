@@ -64,7 +64,7 @@ def test(root):
             assert refused.code in (401, 403), refused.code
 
     with helpers["process"](java, root / "mesh.log"):
-        original = helpers["wait"](lambda: call("/api/ledger/info"), "management HTTPS")
+        original = json.loads(helpers["wait"](lambda: call("/api/ledger/info"), "management HTTPS"))
         denied_without_certificate(CONTACTS)
         call(CONTACTS, "POST", contact, 403, viewer_context, mutation)
         call(CONTACTS, "POST", contact, 403)
@@ -102,10 +102,15 @@ def test(root):
             expect(page.get_by_text("No STANDARD tunnels are tracked", exact=False)).to_be_visible()
             page.get_by_label("Connection mode").select_option("DUAL_TUNNEL")
             expect(page.get_by_role("heading", name="DUAL_TUNNEL administration unavailable")).to_be_visible()
+            page.get_by_role("button", name="Services", exact=True).click()
+            page.get_by_role("button", name="+ Expose Service", exact=True).click()
+            expect(page.get_by_text("Authorize a STANDARD TCP service", exact=False)).to_be_visible()
+            expect(page.get_by_label("Lease duration in minutes")).to_have_value("60")
+            expect(page.get_by_role("button", name="◆ Expose Service", exact=True)).to_be_disabled()
             browser.close()
-        print("PASS Chromium contact import, identity status, filtering and tunnel mode visibility")
+        print("PASS Chromium contact import, filtering, tunnel mode visibility and bounded STANDARD lease form")
         call(CONTACTS, "POST", contact, 409, headers=mutation)
-        assert call("/api/ledger/info") == original
+        assert json.loads(call("/api/ledger/info")) == original
         print("PASS duplicate contacts do not change the local mesh ledger")
 
     with helpers["process"](java, root / "mesh-restart.log"):
@@ -113,7 +118,7 @@ def test(root):
         assert json.loads(saved)[0]["nodeId"] == contact["nodeId"]
         call(CONTACTS + "/" + contact["nodeId"], "DELETE", headers=mutation)
         assert json.loads(call(CONTACTS)) == []
-        assert call("/api/ledger/info") == original
+        assert json.loads(call("/api/ledger/info")) == original
         print("PASS contacts persist across restart and local removal leaves the signed ledger unchanged")
 
 

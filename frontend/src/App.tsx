@@ -37,6 +37,7 @@ export default function App() {
   const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error'; k: number } | null>(null);
   const [showRegister, setShowRegister] = useState(false);
   const [showExpose, setShowExpose] = useState(false);
+  const [leaseFor, setLeaseFor] = useState<ServiceRecord>();
   const [registeringNodeId, setRegisteringNodeId] = useState<string | null>(null);
 
   const notify = useCallback((msg: string, type: 'success' | 'error' = 'success') => {
@@ -96,15 +97,15 @@ export default function App() {
   }, []);
 
   const handleExpose = async (data: Parameters<typeof api.exposeService>[0]) => {
-    const res = await api.exposeService(data);
-    notify(`Service "${data.serviceId}" exposed on port ${res.assignedPort}`);
+    await api.exposeService(data);
+    notify(`Signed lease for "${data.serviceId}" submitted to the ledger.`);
     refresh();
   };
 
   const handleConnect = async (svcId: string) => {
     try {
       const res = await api.connect(svcId);
-      notify(`Connected to ${svcId} at ${res.localEndpoint}`);
+      notify(`STANDARD configured for ${svcId} at ${res.connectTo}. Check handshake status in Tunnels.`);
       refresh();
     } catch (e: any) {
       notify(e.message || 'Connection failed', 'error');
@@ -112,9 +113,13 @@ export default function App() {
   };
 
   const handleRevoke = async (svcId: string) => {
-    await api.revokeService(svcId, { reason: 'manual revocation' });
-    notify('Service revoked from ledger');
-    refresh();
+    try {
+      await api.revokeService(svcId, { reason: 'manual revocation' });
+      notify('Signed revocation submitted. Watch the ledger for confirmation.');
+      refresh();
+    } catch (failure) {
+      notify(failure instanceof Error ? failure.message : 'Could not submit revocation.', 'error');
+    }
   };
 
   const handleRemoveNode = useCallback(async (nodeId: string) => {
@@ -202,7 +207,7 @@ export default function App() {
             <Btn variant="primary" small onClick={() => setShowRegister(true)} style={{ width: '100%' }}>
               Register Node
             </Btn>
-            <Btn small onClick={() => setShowExpose(true)} style={{ width: '100%' }}>
+            <Btn small onClick={() => { setLeaseFor(undefined); setShowExpose(true); }} style={{ width: '100%' }}>
               Expose Service
             </Btn>
           </div>
@@ -264,7 +269,9 @@ export default function App() {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     {services.filter(s => s.active).slice(0, 4).map(s => (
                       <ServiceCard key={s.serviceId} svc={s} isMine={s.ownerNodeId === myNodeId}
-                        onConnect={handleConnect} onRevoke={handleRevoke} />
+                        onConnect={handleConnect} onRevoke={handleRevoke}
+                    canConnect={s.allowedNodes.includes(myNodeId) && nodes.some(n => n.nodeId === myNodeId && n.registered && n.active)}
+                    onReauthorize={() => { setLeaseFor(s); setShowExpose(true); }} />
                     ))}
                     {services.filter(s => s.active).length === 0 && <Empty text="No services exposed yet." />}
                   </div>
@@ -313,12 +320,14 @@ export default function App() {
           {view === 'services' && (
             <>
               <SectionHeader title={`Services (${services.length})`}>
-                <Btn small variant="primary" onClick={() => setShowExpose(true)}>+ Expose Service</Btn>
+                <Btn small variant="primary" onClick={() => { setLeaseFor(undefined); setShowExpose(true); }}>+ Expose Service</Btn>
               </SectionHeader>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(380px,1fr))', gap: 12 }}>
                 {services.map(s => (
                   <ServiceCard key={s.serviceId} svc={s} isMine={s.ownerNodeId === myNodeId}
-                    onConnect={handleConnect} onRevoke={handleRevoke} />
+                    onConnect={handleConnect} onRevoke={handleRevoke}
+                    canConnect={s.allowedNodes.includes(myNodeId) && nodes.some(n => n.nodeId === myNodeId && n.registered && n.active)}
+                    onReauthorize={() => { setLeaseFor(s); setShowExpose(true); }} />
                 ))}
               </div>
               {services.length === 0 && <Empty text="No services in the mesh. Expose a local service to get started." />}
@@ -408,8 +417,8 @@ export default function App() {
         onSubmit={handleRegister}
         prefilledNodeId={registeringNodeId}
       />
-      <ExposeServiceModal isOpen={showExpose} onClose={() => setShowExpose(false)} onSubmit={handleExpose}
-        nodes={nodes} myNodeId={myNodeId} />
+      {showExpose && <ExposeServiceModal isOpen onClose={() => setShowExpose(false)} onSubmit={handleExpose}
+        nodes={nodes} myNodeId={myNodeId} previous={leaseFor} />}
 
       {/* ═══ Toast ═══ */}
       {toast && <Toast message={toast.msg} type={toast.type} onDismiss={() => setToast(null)} key={toast.k} />}

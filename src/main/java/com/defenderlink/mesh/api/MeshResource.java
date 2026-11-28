@@ -7,19 +7,20 @@ import com.defenderlink.mesh.ledger.model.LedgerEntry;
 import com.defenderlink.mesh.ledger.model.LedgerEntry.*;
 import com.defenderlink.mesh.ledger.store.LedgerStore;
 import com.defenderlink.mesh.ledger.store.LedgerStore.*;
-import com.defenderlink.mesh.ledger.store.LicenseLimitException;
 import com.defenderlink.mesh.proxy.InterceptProxy;
 import com.defenderlink.mesh.service.ServiceRegistry;
 import com.defenderlink.mesh.tunnel.TunnelManager;
 import com.defenderlink.mesh.tunnel.TunnelManager.ActiveTunnel;
 import io.quarkus.security.credential.CertificateCredential;
 import io.quarkus.security.identity.SecurityIdentity;
+import jakarta.annotation.security.RolesAllowed;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.UriInfo;
 import jakarta.ws.rs.core.Response;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
 import java.util.*;
@@ -37,8 +38,9 @@ public class MeshResource {
     @Inject TunnelManager tunnelManager;
     @Inject InterceptProxy interceptProxy;
     @Inject SecurityIdentity caller;
+    @Context HttpHeaders headers;
+    @Context UriInfo uri;
 
-    private static final Logger log = LoggerFactory.getLogger(MeshResource.class);
 
     // =========================================================================
     // Node Identity & Status
@@ -75,38 +77,46 @@ public class MeshResource {
     // =========================================================================
 
     /** Register this node in the mesh ledger */
+    @RolesAllowed("mesh-admin")
     @POST @Path("/node/register")
     public Response registerNode(RegisterRequest req) {
+        var denied = requireMeshMutation();
+        if (denied != null) return denied;
+        if (req == null || req.endpoints() == null || req.endpoints().isEmpty() || req.endpoints().size() > 8
+                || req.endpoints().stream().anyMatch(endpoint -> !TunnelManager.validEndpoint(endpoint))
+                || (req.displayName() != null && req.displayName().length() > 80)) {
+            return error(400, "Provide at least one WireGuard host:port endpoint and a display name of at most 80 characters.");
+        }
         try {
-        NodeRegister entry = new NodeRegister(
-                identity.getNodeId(),
-                identity.getPublicKeyBase64(), // WireGuard key derived from same curve
-                req.endpoints() != null ? req.endpoints() : List.of(),
-                req.capabilities() != null ? req.capabilities() : List.of("tunnel"),
-                req.displayName(),
-                Instant.now(),
-                identity.sign((identity.getNodeId() + "register").getBytes())
-        );
-        raft.submitEntry(entry);
-        return Response.accepted(Map.of("status", "submitted", "nodeId", identity.shortId())).build();
-
-        } catch (LicenseLimitException e) {
-            return Response.status(Response.Status.PAYMENT_REQUIRED)
-                    .entity(Map.of("error", e.getMessage()))
-                    .build();
+            NodeRegister entry = new NodeRegister(
+                    identity.getNodeId(), identity.getPublicKeyBase64(), List.copyOf(req.endpoints()),
+                    List.of("tunnel"), req.displayName(), Instant.now(),
+                    identity.sign((identity.getNodeId() + "register").getBytes(java.nio.charset.StandardCharsets.UTF_8))
+            );
+            raft.submitEntry(entry).join();
+            return Response.accepted(Map.of("status", "submitted", "nodeId", identity.getNodeId())).build();
+        } catch (java.util.concurrent.CompletionException failed) {
+            return error(503, "The mesh leader is not available to submit registration.");
         }
     }
 
     /** Deregister this node from the mesh */
+    @RolesAllowed("mesh-admin")
     @POST @Path("/node/deregister")
     public Response deregisterNode() {
+        var denied = requireMeshMutation();
+        if (denied != null) return denied;
         NodeDeregister entry = new NodeDeregister(
                 identity.getNodeId(), "voluntary",
                 Instant.now(),
                 identity.sign((identity.getNodeId() + "deregister").getBytes())
         );
-        raft.submitEntry(entry);
-        return Response.accepted(Map.of("status", "submitted")).build();
+        try {
+            raft.submitEntry(entry).join();
+            return Response.accepted(Map.of("status", "submitted")).build();
+        } catch (java.util.concurrent.CompletionException failed) {
+            return error(503, "The mesh leader is unavailable.");
+        }
     }
 
     // =========================================================================
@@ -114,25 +124,38 @@ public class MeshResource {
     // =========================================================================
 
     /** Expose a local service to specific peers */
+    @RolesAllowed("mesh-admin")
     @POST @Path("/services/expose")
     public Response exposeService(ExposeRequest req) {
-        ServiceRecord svc = registry.exposeService(
-                req.serviceId(), req.protocol(), req.localBind(), req.allowedNodes());
-        return Response.accepted(Map.of(
-                "status", "submitted",
-                "serviceId", svc.serviceId(),
-                "assignedPort", svc.assignedPort(),
-                "accessibleBy", svc.allowedNodes().size() + " nodes"
-        )).build();
+        var denied = requireMeshMutation();
+        if (denied != null) return denied;
+        try {
+            if (req == null) return error(400, "Service configuration is required.");
+            ServiceRecord svc = registry.exposeService(
+                    req.serviceId(), req.protocol(), req.localBind(), req.allowedNodes(), req.leaseMinutes());
+            return Response.accepted(Map.of("status", "submitted", "serviceId", svc.serviceId(),
+                    "assignedPort", svc.assignedPort(), "expiresAt", svc.policy().expiresAt())).build();
+        } catch (IllegalArgumentException invalid) {
+            return error(400, invalid.getMessage());
+        } catch (IllegalStateException | java.util.concurrent.CompletionException unavailable) {
+            return error(503, "The signing node could not submit the service lease.");
+        }
     }
 
-    /** Revoke a service */
+    /** Submit a signed revocation for a service owned by this node. */
+    @RolesAllowed("mesh-admin")
     @POST @Path("/services/{serviceId}/revoke")
-    public Response revokeService(@PathParam("serviceId") String serviceId,
-                                   RevokeRequest req) {
-        registry.revokeService(serviceId, req.reason());
-        tunnelManager.destroyTunnel(serviceId);
-        return Response.accepted(Map.of("status", "submitted")).build();
+    public Response revokeService(@PathParam("serviceId") String serviceId, RevokeRequest req) {
+        var denied = requireMeshMutation();
+        if (denied != null) return denied;
+        try {
+            registry.revokeService(serviceId, req == null ? null : req.reason());
+            return Response.accepted(Map.of("status", "submitted")).build();
+        } catch (IllegalArgumentException invalid) {
+            return error(400, invalid.getMessage());
+        } catch (java.util.concurrent.CompletionException unavailable) {
+            return error(503, "The mesh leader is not available to submit revocation.");
+        }
     }
 
     /** List all services in the mesh */
@@ -158,8 +181,11 @@ public class MeshResource {
     // =========================================================================
 
     /** Connect to a remote service (creates tunnel + intercept proxy) */
+    @RolesAllowed("mesh-admin")
     @POST @Path("/connect/{serviceId}")
     public Response connectToService(@PathParam("serviceId") String serviceId) {
+        var denied = requireMeshMutation();
+        if (denied != null) return denied;
         try {
             ActiveTunnel tunnel = tunnelManager.ensureTunnel(serviceId);
             // interceptProxy.startIntercept() is now called inside ensureTunnel()
@@ -170,16 +196,19 @@ public class MeshResource {
                     "tunnelIf",      tunnel.ifName != null ? tunnel.ifName : "",
                     "peerTunnelIp",  tunnel.peerTunnelIp() != null ? tunnel.peerTunnelIp() : ""
             )).build();
-        } catch (Exception e) {
-            log.error("Connect failed for '{}'", serviceId, e);
-            return Response.serverError()
-                    .entity(Map.of("error", e.getMessage())).build();
+        } catch (IllegalArgumentException unauthorized) {
+            return error(403, unauthorized.getMessage());
+        } catch (Exception unavailable) {
+            return error(409, "The scoped STANDARD tunnel could not be established.");
         }
     }
 
     /** Disconnect from a service (destroys tunnel + stops proxy) */
+    @RolesAllowed("mesh-admin")
     @POST @Path("/disconnect/{serviceId}")
     public Response disconnectService(@PathParam("serviceId") String serviceId) {
+        var denied = requireMeshMutation();
+        if (denied != null) return denied;
         interceptProxy.stopIntercept(serviceId);
         tunnelManager.destroyTunnel(serviceId);
         return Response.ok(Map.of("status", "disconnected", "serviceId", serviceId)).build();
@@ -281,23 +310,38 @@ public class MeshResource {
 // =========================================================================
 
     /** Force-deregister any node by ID (admin action) */
+    @RolesAllowed("mesh-admin")
     @DELETE @Path("/nodes/{nodeId}")
     public Response removeNode(@PathParam("nodeId") String nodeId) {
-        LedgerEntry.NodeDeregister entry = new LedgerEntry.NodeDeregister(
-                nodeId, "admin-removed",
-                java.time.Instant.now(),
-                identity.sign((nodeId + "deregister").getBytes())
-        );
-        raft.submitEntry(entry);
-        return Response.ok(Map.of("status", "submitted", "nodeId", nodeId)).build();
+        var denied = requireMeshMutation();
+        if (denied != null) return denied;
+        if (!identity.getNodeId().equals(nodeId)) return error(403, "Deregister a peer on the node that owns its identity.");
+        return deregisterNode();
     }
 
     /** Delete/revoke a tunnel (connector side) */
+    @RolesAllowed("mesh-admin")
     @DELETE @Path("/tunnels/{serviceId}")
     public Response deleteTunnel(@PathParam("serviceId") String serviceId) {
-        interceptProxy.stopIntercept(serviceId);
-        tunnelManager.destroyTunnel(serviceId);
-        return Response.ok(Map.of("status", "disconnected", "serviceId", serviceId)).build();
+        return disconnectService(serviceId);
+    }
+
+    private Response requireMeshMutation() {
+        if (caller.isAnonymous() || caller.getCredential(CertificateCredential.class) == null) {
+            return error(401, "Use a mesh administrator client certificate.");
+        }
+        if (!caller.hasRole("mesh-admin")) return error(403, "The client certificate has no mesh administrator role.");
+        var origin = headers.getHeaderString("Origin");
+        var base = uri.getBaseUri();
+        if (!"1".equals(headers.getHeaderString("X-5GNexusGuard-Mesh"))
+                || (origin != null && !origin.equalsIgnoreCase(base.getScheme() + "://" + base.getRawAuthority()))) {
+            return error(403, "Submit changes from the same-origin dashboard.");
+        }
+        return null;
+    }
+
+    private static Response error(int status, String message) {
+        return Response.status(status).entity(Map.of("error", message)).build();
     }
 
     // =========================================================================
@@ -307,7 +351,7 @@ public class MeshResource {
     public record RegisterRequest(List<String> endpoints, List<String> capabilities,
                                    String displayName) {}
     public record ExposeRequest(String serviceId, String protocol, String localBind,
-                                 List<String> allowedNodes) {}
+                                 List<String> allowedNodes, Integer leaseMinutes) {}
     public record RevokeRequest(String reason) {}
 
 

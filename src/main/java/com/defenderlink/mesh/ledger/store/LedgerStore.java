@@ -3,6 +3,7 @@ package com.defenderlink.mesh.ledger.store;
 import com.defenderlink.mesh.identity.NodeIdentity;
 import com.defenderlink.mesh.ledger.model.Block;
 import com.defenderlink.mesh.ledger.model.LedgerEntry;
+import com.defenderlink.mesh.ledger.model.ServiceLease;
 import com.defenderlink.mesh.ledger.model.LedgerEntry.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -64,6 +65,7 @@ public class LedgerStore {
     // Materialized state (rebuilt from chain)
     private final Map<String, NodeRecord> nodes = new ConcurrentHashMap<>();
     private final Map<String, ServiceRecord> services = new ConcurrentHashMap<>();
+    private final Map<String, LedgerEntry> serviceVersions = new HashMap<>();
     private Block lastBlock;
     private long chainHeight = -1;
 
@@ -312,22 +314,36 @@ public class LedgerStore {
                         (k, v) -> v.withEndpoints(nu.endpoints())
                                 .withCapabilities(nu.capabilities()));
 
-                case ServiceExpose se -> services.put(se.serviceId(), new ServiceRecord(
-                        se.serviceId(), se.authorNodeId(), se.protocol(), se.localBind(),
-                        se.assignedPort(), se.allowedNodes(), se.policy(), se.timestamp(), true));
-
-                case ServiceRevoke sr -> services.computeIfPresent(sr.serviceId(),
-                        (k, v) -> v.withActive(false));
-
-                case ServiceUpdate su -> services.computeIfPresent(su.serviceId(),
-                        (k, v) -> v.withAllowedNodes(su.allowedNodes()).withPolicy(su.policy()));
+                case ServiceExpose service -> applyService(service.serviceId(), service);
+                case ServiceRevoke service -> applyService(service.serviceId(), service);
+                case ServiceUpdate service -> applyService(service.serviceId(), service);
             }
         }
+    }
+
+    private void applyService(String id, LedgerEntry entry) {
+        if (!ServiceLease.verified(entry)) return;
+        var previous = serviceVersions.get(id);
+        if (previous != null && (!entry.authorNodeId().equals(previous.authorNodeId())
+                || !entry.timestamp().isAfter(previous.timestamp()))) return;
+        if (previous == null && !(entry instanceof ServiceExpose)) return;
+
+        switch (entry) {
+            case ServiceExpose expose -> services.put(id, new ServiceRecord(id, expose.authorNodeId(),
+                    expose.protocol(), expose.localBind(), expose.assignedPort(), List.copyOf(expose.allowedNodes()),
+                    expose.policy(), expose.timestamp(), true));
+            case ServiceRevoke ignored -> services.computeIfPresent(id, (k, value) -> value.withActive(false));
+            case ServiceUpdate update -> services.computeIfPresent(id, (k, value) ->
+                    value.withAllowedNodes(List.copyOf(update.allowedNodes())).withPolicy(update.policy()));
+            default -> throw new IllegalArgumentException("Expected a service entry");
+        }
+        serviceVersions.put(id, entry);
     }
 
     private void rebuildState() {
         nodes.clear();
         services.clear();
+        serviceVersions.clear();
 
         // Check for genesis
         try {

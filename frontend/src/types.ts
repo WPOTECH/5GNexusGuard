@@ -100,6 +100,7 @@ export interface ExposeRequest {
   protocol: string;
   localBind: string;
   allowedNodes: string[];
+  leaseMinutes: number;
 }
 
 export interface RevokeRequest {
@@ -109,9 +110,9 @@ export interface RevokeRequest {
 export interface ConnectResponse {
   status: string;
   serviceId: string;
-  localEndpoint: string;
-  tunnelInterface: string;
-  remoteEndpoint: string;
+  connectTo: string;
+  tunnelIf: string;
+  peerTunnelIp: string;
 }
 
 export interface LocalIdentity {

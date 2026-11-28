@@ -18,7 +18,7 @@ async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
 async function post<T>(path: string, body?: unknown): Promise<T> {
   const res = await fetch(BASE + path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-5GNexusGuard-Mesh': '1' },
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
@@ -29,7 +29,7 @@ async function post<T>(path: string, body?: unknown): Promise<T> {
 }
 
 async function del<T>(path: string): Promise<T> {
-  const res = await fetch(BASE + path, { method: 'DELETE' });
+  const res = await fetch(BASE + path, { method: 'DELETE', headers: { 'X-5GNexusGuard-Mesh': '1' } });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
     throw new Error(err.error || `HTTP ${res.status}`);

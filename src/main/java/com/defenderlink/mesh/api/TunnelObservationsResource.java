@@ -2,6 +2,7 @@ package com.defenderlink.mesh.api;
 
 import com.defenderlink.mesh.identity.NodeIdentity;
 import com.defenderlink.mesh.ledger.store.LedgerStore;
+import com.defenderlink.mesh.proxy.EgressProxy;
 import com.defenderlink.mesh.tunnel.TunnelManager;
 import com.defenderlink.mesh.tunnel.TunnelManager.ActiveTunnel;
 import com.defenderlink.mesh.tunnel.WireGuardProbe;
@@ -29,6 +30,7 @@ import java.util.Map;
 public class TunnelObservationsResource {
     @Inject TunnelManager tunnels;
     @Inject LedgerStore ledger;
+    @Inject EgressProxy egress;
     @Inject NodeIdentity local;
     @Inject SecurityIdentity identity;
     @Context HttpHeaders headers;
@@ -84,9 +86,11 @@ public class TunnelObservationsResource {
         String owner = connector ? tunnel.peerNodeId : local.getNodeId();
         var service = ledger.getService(tunnel.serviceId).orElse(null);
         Instant expiry = service == null || service.policy() == null ? null : service.policy().expiresAt();
+        String guard = connector ? "REMOTE_OWNER" :
+                egress.guardObserved(tunnel.serviceId, tunnel.localIp.split("/")[0]) ? "OBSERVED" : "UNAVAILABLE";
         return new TunnelObservation(id, tunnel.serviceId, tunnel.peerNodeId, tunnel.ifName, tunnel.role.name(),
                 tunnel.localIp, tunnel.peerTunnelIp(), tunnel.interceptLocalPort(), tunnel.state().name(),
-                ledgerStatus(service, owner, consumer, now), expiry,
+                ledgerStatus(service, owner, consumer, now), expiry, guard,
                 WireGuardProbe.observe(tunnel.ifName, tunnel.localPublicKey));
     }
 
@@ -100,7 +104,7 @@ public class TunnelObservationsResource {
 
     public record TunnelObservation(String id, String serviceId, String peerNodeId, String interfaceName,
                                     String role, String localAddress, String peerAddress, int localPort,
-                                    String configuredState, String ledgerAccess, Instant expiresAt,
+                                    String configuredState, String ledgerAccess, Instant expiresAt, String kernelGuard,
                                     WireGuardProbe.Observation wireGuard) {}
     public record DisconnectRequest(String id) {}
 }
