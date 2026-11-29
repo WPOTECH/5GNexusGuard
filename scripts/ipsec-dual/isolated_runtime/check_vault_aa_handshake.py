@@ -13,9 +13,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from admission_v2 import CHALLENGE_FIELDS, operation_bytes
 from issuance_v2 import canonical, node_message
-from authorization_aa_v2 import Authority, AuthorityServer
+from authorization_aa_v2 import AttestationVerifier, Authority, AuthorityServer, request_attestation
 from native_control_v2 import Controller, atomic_private_write, private_read
-from native_credentials import check_aa
+from native_credentials import activate_aa_leaf, check_aa
 
 
 def main(args):
@@ -35,7 +35,10 @@ def main(args):
     preflight = directory / 'aa-issuer.pem'
     preflight.write_bytes(client_ca.read_bytes())
     check_aa(leaf, key, preflight, node_id, pin)
-    authority = Authority(directory / 'aa.sqlite', signer, {node_id: pin}, secrets.token_hex(32))
+    pins = directory / 'pins.json'
+    atomic_private_write(pins, json.dumps({node_id: pin}).encode())
+    authority = Authority(directory / 'aa.sqlite', signer, {node_id: pin}, secrets.token_hex(32),
+                          node_pin_source=lambda: json.loads(private_read(pins)))
     server = AuthorityServer(('127.0.0.1', 0), authority, str(server_cert), str(server_key), str(client_ca))
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
@@ -71,6 +74,38 @@ def main(args):
         assert controller.until_ns == payload['deadlineBoottimeNs']
         assert controller.floors == (1, 0, 1)
         assert controller.until_ms > 0
+        if len(args) > 8:
+            candidate = Path(args[8])
+            new_pin = args[9].replace(':', '')
+            original = private_read(leaf)
+
+            def activate():
+                return activate_aa_leaf(leaf, candidate, key, preflight, server_ca,
+                                        controller.url, controller.aa_key, node_id, {pin, new_pin})
+
+            try:
+                activate()
+            except ValueError as denied:
+                assert str(denied) == 'AA did not authenticate the replacement certificate'
+            else:
+                raise AssertionError('AA unexpectedly accepted an unstaged pin')
+            assert private_read(leaf) == original
+            atomic_private_write(pins, json.dumps({node_id: [pin, new_pin]}).encode())
+            assert activate() == new_pin
+            assert private_read(leaf) == private_read(candidate)
+            atomic_private_write(pins, json.dumps({node_id: new_pin}).encode())
+            request = dict(version=2, nodeId=node_id, scope=controller.aa_scope,
+                           challenge=secrets.token_hex(16), bootId=controller.scope['bootId'].replace('-', ''),
+                           sessionId=controller.session, lastObservedGeneration=controller.floors[0])
+
+            def attest(path):
+                verifier = AttestationVerifier(controller.aa_key, node_id, controller.aa_scope, *controller.floors)
+                return request_attestation(controller.url, server_ca, path, key, request, verifier)
+
+            retired = directory / 'retired.pem'
+            atomic_private_write(retired, original)
+            assert not attest(retired)
+            assert attest(leaf)
     finally:
         server.shutdown()
         server.server_close()

@@ -369,9 +369,22 @@ with `basic_constraints_valid_for_non_ca`. An authenticated PKI administrator ca
 POST to `/api/security/pki/native/aa/issue` with an empty JSON object or to
 `/api/security/pki/native/ike/issue` with a locally generated PEM CSR in
 `csr`. The AA CSR uses the current node identity. Both responses contain
-the validated public chain and fingerprint. The operator remains responsible
-for staging credentials and coordinating the AA fingerprint pin and native
-service restart.
+the validated public chain and fingerprint. IKE installation and restart
+remain operator-managed.
+
+For an AA leaf replacement, the isolated guest administrator can update the
+root-private AA pin file atomically with the old and new fingerprints as a
+two-element array for the existing node ID. The AA rereads this file for
+each authentication and permits pin changes only for the originally
+configured node IDs. The original single-fingerprint format remains valid.
+Run `/usr/bin/python3 /opt/defenderlink/native/installed_runtime.py rotate-aa
+--candidate /absolute/private/replacement.pem` inside the armed guest. It
+checks the replacement against the existing node key and issuer, verifies
+a signed credential receipt over mTLS before and after atomic installation,
+and restores the old file on a failed post-install check. Once the new
+credential is active, reduce the node's pin entry to the new fingerprint.
+Credential receipts carry no service authorization.
+
 The add-on invokes its pinned, unattached `health_control` through
 `BPF_PROG_TEST_RUN` and attaches only `wg_ingress` and `resource_ingress` to
 the owned tunnel topology. The original reconstruction harness and its

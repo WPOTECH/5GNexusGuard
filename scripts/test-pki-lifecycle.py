@@ -309,10 +309,16 @@ listener "tcp" {{
             passed("Vault AA issuance preserves local Ed25519 identity and returns only certificates")
             aa_pem.chmod(0o600)
             helper = Path(__file__).resolve().parent / "ipsec-dual/isolated_runtime/check_vault_aa_handshake.py"
+            renewal = pki("/native/aa/issue", "POST", {})
+            assert renewal["fingerprint"] != aa["fingerprint"]
+            candidate = root / "aa-replacement.pem"
+            candidate.write_text(renewal["chain"])
+            candidate.chmod(0o600)
             subprocess.run(("/usr/bin/python3", "-B", str(helper), str(root / "native-aa"),
                 str(root / "data/identity/node.key"), str(aa_pem), str(native_anchors),
-                str(vault_cert), str(vault_key), str(transport[1]), aa["fingerprint"]), check=True)
+                str(vault_cert), str(vault_key), str(transport[1]), aa["fingerprint"], str(candidate), renewal["fingerprint"]), check=True)
             passed("native Controller authenticates to AA with the Vault-issued Ed25519 leaf")
+            passed("AA rotates the Vault leaf, retains the node key and rejects the retired pin")
 
             ike_key, ike_csr = root / "ike.key", root / "ike.csr"
             run("openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",

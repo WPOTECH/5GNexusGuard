@@ -1,6 +1,8 @@
+import base64
+import json
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -12,7 +14,8 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from config import _local_ike_identity, profile
 from native import Topology
-from native_credentials import IKE, check_aa, check_ike
+from authorization_aa_v2 import credential_check_message
+from native_credentials import IKE, activate_aa_leaf, check_aa, check_ike
 
 
 class NativeCredentialsTest(unittest.TestCase):
@@ -67,6 +70,30 @@ class NativeCredentialsTest(unittest.TestCase):
             check_aa(cert, key, self.ca_file, node_id, '0' * 64)
         with self.assertRaisesRegex(ValueError, 'identity and authority pin'):
             check_aa(cert, key, self.ca_file, '0' * 64, fingerprint)
+
+    def test_aa_restores_old_leaf_when_post_install_authentication_fails(self):
+        candidate, key, fingerprint = self.pair('node.example', ExtendedKeyUsageOID.CLIENT_AUTH)
+        original = self.certificate('node.example', self.node, eku=ExtendedKeyUsageOID.CLIENT_AUTH)
+        active = self.write('active.pem', original.public_bytes(Encoding.PEM))
+        signer = Ed25519PrivateKey.generate()
+        node_id = self.node.public_key().public_bytes_raw().hex()
+        first, second = Mock(), Mock()
+
+        def receipt():
+            request = json.loads(first.request.call_args.args[2])
+            message = credential_check_message(node_id, fingerprint, request['challenge'])
+            signature = base64.b64encode(signer.sign(message)).decode('ascii')
+            return Mock(status=200, read=Mock(return_value=json.dumps(
+                {'fingerprint': fingerprint, 'signature': signature}).encode()))
+
+        first.getresponse.side_effect = receipt
+        second.getresponse.return_value = Mock(status=403)
+        with patch('native_credentials.http.client.HTTPSConnection', side_effect=[first, second]):
+            with self.assertRaisesRegex(ValueError, 'did not authenticate'):
+                activate_aa_leaf(active, candidate, key, self.ca_file, self.ca_file,
+                                 'https://127.0.0.1/v2/authorization/attest',
+                                 signer.public_key().public_bytes_raw(), node_id, {fingerprint})
+        self.assertEqual(original.public_bytes(Encoding.PEM), active.read_bytes())
 
     def test_ike_requires_exact_dns_and_correct_usage(self):
         cert, key, _ = self.pair('endpoint.test', IKE)

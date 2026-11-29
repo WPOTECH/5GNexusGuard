@@ -82,8 +82,14 @@ def authority(cfg):
         raise ValueError('invalid explicit AA configuration')
     private_directory(Path(aa['db']).parent)
     signer = serialization.load_pem_private_key(private_read(Path(aa['signing_key'])), password=None)
-    pins = json.loads(private_read(Path(aa['node_pins'])))
-    instance = Authority(aa['db'], signer, pins, aa['operator_pin'], operator_key_pin=aa['operator_key_pin'])
+    pin_file = Path(aa['node_pins'])
+    private_directory(pin_file.parent)
+
+    def pins():
+        return json.loads(private_read(pin_file))
+
+    instance = Authority(aa['db'], signer, pins(), aa['operator_pin'],
+                         operator_key_pin=aa['operator_key_pin'], node_pin_source=pins)
     server = None
     try:
         server = AuthorityServer(('127.0.0.1', aa['port']), instance, aa['server_cert'], aa['server_key'], aa['client_ca'])
@@ -102,8 +108,10 @@ def supervisor(cfg):
     if set(control) != {'directory','supervisor_key','aa_key','url','ca','cert','tls_key'}:
         raise ValueError('invalid supervisor configuration')
     from native_credentials import check_aa
+    from authorization_aa_v2 import normalize_node_pins
     private_directory(Path(control['directory']))
-    pins = json.loads(private_read(Path(cfg['aa']['node_pins'])))
+    pins = normalize_node_pins(json.loads(private_read(Path(cfg['aa']['node_pins']))),
+                               cfg['aa']['operator_pin'])
     check_aa(Path(control['cert']), Path(control['tls_key']), Path(cfg['aa']['client_ca']),
              cfg['owner'], pins.get(cfg['owner']))
     signer = serialization.load_pem_private_key(private_read(Path(control['supervisor_key'])), password=None)
@@ -228,9 +236,27 @@ def supervisor(cfg):
         if errors: raise RuntimeError('installed cleanup failed')
 
 
+def rotate_aa(cfg, candidate):
+    from authorization_aa_v2 import normalize_node_pins
+    from native_control_v2 import private_directory, private_read
+    from native_credentials import activate_aa_leaf
+    aa, control = cfg['aa'], cfg['control']
+    active = Path(control['cert'])
+    private_directory(active.parent)
+    private_directory(candidate.parent)
+    pins = normalize_node_pins(json.loads(private_read(Path(aa['node_pins']))), aa['operator_pin'])
+    fingerprint = activate_aa_leaf(active, candidate, Path(control['tls_key']),
+                                   Path(aa['client_ca']), Path(control['ca']), control['url'],
+                                   bytes.fromhex(control['aa_key']), cfg['owner'], pins.get(cfg['owner']))
+    print('AA credential authenticated and activated: ' + fingerprint, flush=True)
+
+
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('role',choices=('exporter','aa','supervisor'))
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('role',choices=('exporter','aa','supervisor','rotate-aa'))
+    p.add_argument('--candidate', type=Path)
     args=p.parse_args();os.umask(0o077)
+    if (args.role == 'rotate-aa') != (args.candidate is not None):
+        p.error('--candidate is required for rotate-aa only')
     signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
     cfg=configuration()
     STATE.mkdir(mode=0o700,exist_ok=True)
@@ -238,7 +264,11 @@ def main():
     private_directory(STATE)
     with (STATE/(args.role+'.lock')).open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        try: {'exporter':exporter,'aa':authority,'supervisor':supervisor}[args.role](cfg)
+        try:
+            if args.role == 'rotate-aa':
+                rotate_aa(cfg, args.candidate)
+            else:
+                {'exporter':exporter,'aa':authority,'supervisor':supervisor}[args.role](cfg)
         except KeyboardInterrupt: return
 
 

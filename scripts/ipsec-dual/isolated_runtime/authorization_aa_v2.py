@@ -36,6 +36,24 @@ def _token(value, pattern):
     return type(value) is str and re.fullmatch(pattern, value) is not None
 
 
+def credential_check_message(node, fingerprint, challenge):
+    return f'DEFENDERLINK-AA-CREDENTIAL-CHECK-V2\n{node}\n{fingerprint}\n{challenge}\n'.encode('ascii')
+
+
+def normalize_node_pins(mapping, operator):
+    if type(mapping) is not dict:
+        raise ValueError('invalid node certificate pins')
+    result = {}
+    for node, configured in mapping.items():
+        pins = configured if type(configured) is list else [configured]
+        if (not _token(node, r'[0-9a-f]{64}') or not 1 <= len(pins) <= 2
+                or any(not _token(pin, r'[0-9a-f]{64}') or pin == operator for pin in pins)
+                or len(set(pins)) != len(pins)):
+            raise ValueError('invalid node certificate pin or rotation overlap')
+        result[node] = frozenset(pins)
+    return result
+
+
 def _number(value, positive=False):
     return type(value) is int and (0 < value if positive else 0 <= value) and value < 2**63
 
@@ -82,7 +100,7 @@ class Denied(ValueError):
 
 class Authority:
     """SQLite FULL+DELETE journal; always quarantine pre-existing state on process start."""
-    def __init__(self, path, signing_key, node_fingerprints, operator_fingerprint, operator_key_pin=None, max_issuances=100000):
+    def __init__(self, path, signing_key, node_fingerprints, operator_fingerprint, operator_key_pin=None, max_issuances=100000, node_pin_source=None):
         self.path = Path(path)
         parent = self.path.parent
         if not self.path.is_absolute() or parent.resolve() != parent:
@@ -102,12 +120,11 @@ class Authority:
         if signing_id in node_fingerprints:
             raise ValueError('AA signing identity must differ from node client identity')
         self.signing_key = signing_key
-        self.nodes = dict(node_fingerprints)
         self.operator = operator_fingerprint
-        if not all(_token(k, r'[0-9a-f]{64}') and _token(v, r'[0-9a-f]{64}') for k, v in self.nodes.items()) or not _token(self.operator, r'[0-9a-f]{64}'):
-            raise ValueError('explicit node and operator certificate SHA256 pins required')
-        if self.operator in self.nodes.values():
-            raise ValueError('operator certificate pin must differ from every node certificate pin')
+        if not _token(self.operator, r'[0-9a-f]{64}'):
+            raise ValueError('explicit operator certificate SHA256 pin required')
+        self.nodes = normalize_node_pins(node_fingerprints, self.operator)
+        self.node_pin_source = node_pin_source
         if operator_key_pin is not None and (not _token(operator_key_pin, r'[0-9a-f]{64}') or operator_key_pin in self.nodes):
             raise ValueError('operator public key pin must be distinct from node public keys')
         self.operator_key_pin = operator_key_pin
@@ -196,6 +213,18 @@ class Authority:
         # before commit returns. Also explicitly sync final DB inode and directory entry.
         _fsync_file(self.path)
         _fsync_directory(self.path.parent)
+
+    def node_certificate_matches(self, node, fingerprint):
+        if node not in self.nodes:
+            return False
+        if self.node_pin_source is None:
+            return fingerprint in self.nodes[node]
+        try:
+            current = normalize_node_pins(self.node_pin_source(), self.operator)
+        except (OSError, ValueError):
+            return False
+        # A live update can rotate pins for enrolled identities only.
+        return current.keys() == self.nodes.keys() and fingerprint in current[node]
 
     def close(self):
         with self.lock:
@@ -466,7 +495,8 @@ class _Handler(BaseHTTPRequestHandler):
         if self._header_expired.is_set():
             return  # A timed-out header is not an AA state or durability failure.
         role = {'/v2/authorization/attest': 'node',
-                '/v2/authorization/transition': 'operator'}.get(self.path)
+                '/v2/authorization/transition': 'operator',
+                '/v2/authorization/credential-check': 'credential'}.get(self.path)
         if role is None:
             self.send_error(404)
             return
@@ -496,14 +526,21 @@ class _Handler(BaseHTTPRequestHandler):
                 remaining -= len(chunk)
             body = b''.join(chunks)
             payload = json.loads(body, object_pairs_hook=_unique_pairs)
-            if role == 'node':
-                if type(payload) is not dict or not _token(payload.get('nodeId'), r'[0-9a-f]{64}') or self.server.authority.nodes.get(payload['nodeId']) != fingerprint:
+            if role in ('node', 'credential'):
+                if type(payload) is not dict or not _token(payload.get('nodeId'), r'[0-9a-f]{64}') or not self.server.authority.node_certificate_matches(payload['nodeId'], fingerprint):
                     raise Denied(403, 'node certificate pin mismatch')
                 cert = x509.load_der_x509_certificate(der)
                 public = cert.public_key()
                 if not isinstance(public, Ed25519PublicKey) or public.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex() != payload['nodeId']:
                     raise Denied(403, 'node key identity mismatch')
-                result = self.server.authority.attest(payload)
+                if role == 'credential':
+                    if set(payload) != {'nodeId', 'challenge'} or not _token(payload['challenge'], r'[0-9a-f]{32}'):
+                        raise Denied(400, 'invalid credential check')
+                    message = credential_check_message(payload['nodeId'], fingerprint, payload['challenge'])
+                    signature = self.server.authority.signing_key.sign(message)
+                    result = {'fingerprint': fingerprint, 'signature': base64.b64encode(signature).decode('ascii')}
+                else:
+                    result = self.server.authority.attest(payload)
             else:
                 if fingerprint != self.server.authority.operator:
                     raise Denied(403, 'operator pin mismatch')
