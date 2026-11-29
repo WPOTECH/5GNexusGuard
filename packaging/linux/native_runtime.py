@@ -101,7 +101,11 @@ def supervisor(cfg):
     control = cfg['control']
     if set(control) != {'directory','supervisor_key','aa_key','url','ca','cert','tls_key'}:
         raise ValueError('invalid supervisor configuration')
+    from native_credentials import check_aa
     private_directory(Path(control['directory']))
+    pins = json.loads(private_read(Path(cfg['aa']['node_pins'])))
+    check_aa(Path(control['cert']), Path(control['tls_key']), Path(cfg['aa']['client_ca']),
+             cfg['owner'], pins.get(cfg['owner']))
     signer = serialization.load_pem_private_key(private_read(Path(control['supervisor_key'])), password=None)
     instance = Controller(control['directory'], dict(serviceId=cfg['service'],clientNodeId=cfg['client'],
         ownerNodeId=cfg['owner'],resource='tcp:10.80.0.2:8080'), bytes.fromhex(cfg['operator_key']),

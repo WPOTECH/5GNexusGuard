@@ -1,0 +1,90 @@
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from pathlib import Path
+
+from cryptography import x509
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+from config import _local_ike_identity, profile
+from native_credentials import IKE, check_aa, check_ike
+
+
+class NativeCredentialsTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.ca_key = Ed25519PrivateKey.generate()
+        self.node = Ed25519PrivateKey.generate()
+        self.ca = self.certificate('CA', self.ca_key, ca=True)
+        self.ca_file = self.write('ca.pem', self.ca.public_bytes(Encoding.PEM))
+
+    def write(self, name, contents):
+        path = self.root / name
+        path.write_bytes(contents)
+        path.chmod(0o600)
+        return path
+
+    def certificate(self, identity, key, *, ca=False, eku=None, expired=False):
+        start = datetime.now(timezone.utc) - timedelta(days=1)
+        issuer = 'CA' if not ca else identity
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, identity)])
+        builder = (x509.CertificateBuilder().subject_name(name)
+                   .issuer_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, issuer)]))
+                   .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                   .not_valid_before(start).not_valid_after(start + timedelta(hours=12 if expired else 48))
+                   .add_extension(x509.BasicConstraints(ca, None), critical=True)
+                   .add_extension(x509.KeyUsage(True, False, False, False, False, ca, ca, False, False),
+                                  critical=True))
+        if not ca:
+            builder = builder.add_extension(x509.SubjectAlternativeName([x509.DNSName(identity)]), critical=False)
+        if eku:
+            builder = builder.add_extension(x509.ExtendedKeyUsage([eku]), critical=False)
+        return builder.sign(key if ca else self.ca_key, algorithm=None)
+
+    def pair(self, identity, eku=None, expired=False):
+        leaf = self.certificate(identity, self.node, eku=eku, expired=expired)
+        cert = self.write('leaf.pem', leaf.public_bytes(Encoding.PEM))
+        key = self.write('key.pem', self.node.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+        return cert, key, sha256(leaf.public_bytes(Encoding.DER)).hexdigest()
+
+    def test_ike_profile_uses_the_staged_certificate_and_local_identity(self):
+        self.assertEqual('endpoint.test', _local_ike_identity(profile()))
+        with self.assertRaisesRegex(ValueError, 'staged certificate'):
+            _local_ike_identity(profile().replace('certs = identity.pem', 'certs = other.pem'))
+
+    def test_aa_requires_node_key_and_pinned_client_certificate(self):
+        cert, key, fingerprint = self.pair('node.example', ExtendedKeyUsageOID.CLIENT_AUTH)
+        node_id = self.node.public_key().public_bytes_raw().hex()
+        check_aa(cert, key, self.ca_file, node_id, fingerprint)
+        with self.assertRaisesRegex(ValueError, 'identity and authority pin'):
+            check_aa(cert, key, self.ca_file, node_id, '0' * 64)
+        with self.assertRaisesRegex(ValueError, 'identity and authority pin'):
+            check_aa(cert, key, self.ca_file, '0' * 64, fingerprint)
+
+    def test_ike_requires_exact_dns_and_correct_usage(self):
+        cert, key, _ = self.pair('endpoint.test', IKE)
+        check_ike(cert, key, self.ca_file, 'endpoint.test')
+        with self.assertRaisesRegex(ValueError, 'exact configured DNS identity'):
+            check_ike(cert, key, self.ca_file, 'gateway.test')
+        cert, key, _ = self.pair('endpoint.test', ExtendedKeyUsageOID.SERVER_AUTH)
+        with self.assertRaisesRegex(ValueError, 'does not permit IKE'):
+            check_ike(cert, key, self.ca_file, 'endpoint.test')
+
+    def test_rejects_expiry_wrong_key_and_untrusted_chain(self):
+        cert, key, _ = self.pair('endpoint.test', expired=True)
+        with self.assertRaisesRegex(ValueError, 'validity period'):
+            check_ike(cert, key, self.ca_file, 'endpoint.test')
+        cert, key, _ = self.pair('endpoint.test')
+        other = Ed25519PrivateKey.generate()
+        other_ca = self.certificate('Other CA', other, ca=True)
+        trust = self.write('other.pem', other_ca.public_bytes(Encoding.PEM))
+        with self.assertRaisesRegex(ValueError, 'chain verification failed'):
+            check_ike(cert, key, trust, 'endpoint.test')
+        self.write('key.pem', other.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+        with self.assertRaisesRegex(ValueError, 'does not match its private key'):
+            check_ike(cert, key, self.ca_file, 'endpoint.test')

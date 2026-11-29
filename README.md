@@ -353,6 +353,12 @@ matching atomic BPF program and publisher. Build it using
 compiler image already present. Build output includes the package SHA-256.
 Installation is intended for a disposable KVM guest with no NIC, armed for
 its current boot only. Services require explicit operator provisioning.
+Before startup, the supervisor verifies that the AA client chain is trusted by
+the configured AA client CA and that the leaf matches both the node's Ed25519
+identity and the authority's pinned certificate fingerprint. The staged IKE
+key and chain must match their exact local DNS identity and permit digital
+signatures. IKE certificates may omit EKU or explicitly allow IKE. Roles
+that issue a TLS-only EKU require reissuance before IKE activation.
 The add-on invokes its pinned, unattached `health_control` through
 `BPF_PROG_TEST_RUN` and attaches only `wg_ingress` and `resource_ingress` to
 the owned tunnel topology. The original reconstruction harness and its

@@ -106,12 +106,25 @@ def daemon_config(directory):
 ''')
 
 
+def _local_ike_identity(profile_text):
+    local_sections = re.findall(r'(?m)^[ \t]*local[ \t]*\{([^{}]*)\}', profile_text)
+    if len(local_sections) != 1:
+        raise ValueError('exactly one local IKE authentication section is required')
+    local = local_sections[0]
+    identities = re.findall(r'(?m)^[ \t]*id[ \t]*=[ \t]*([A-Za-z0-9][A-Za-z0-9.-]{0,252})[ \t]*$', local)
+    certificates = re.findall(r'(?m)^[ \t]*certs[ \t]*=[ \t]*(\S+)[ \t]*$', local)
+    if len(identities) != 1 or certificates != ['identity.pem']:
+        raise ValueError('exact local IKE identity and staged certificate are required')
+    return identities[0]
+
+
 def provision_operator(state, source, *, roles=('e', 'o')):
     """Copy explicit protected operator credentials; never issue a CA in native mode."""
     if source.resolve() != source or source.stat().st_uid != 0 or stat.S_IMODE(source.stat().st_mode) != 0o700:
         raise ValueError('credentials require a real root-owned mode-0700 directory')
     if roles not in (('e', 'o'), ('e',)):
         raise ValueError('invalid credential roles')
+    from native_credentials import check_ike
     for role in roles:
         origin = source / role
         # A trusted operator supplies reciprocal, pinned swanctl profiles and PKI.
@@ -129,6 +142,9 @@ def provision_operator(state, source, *, roles=('e', 'o')):
         for name in required:
             shutil.copyfile(origin / name, directory / name)
             (directory / name).chmod(0o600)
+        profile_text = (directory / 'swanctl.conf').read_text()
+        check_ike(directory / 'x509/identity.pem', directory / 'private/identity.pem',
+                  directory / 'x509ca/ca.pem', _local_ike_identity(profile_text))
         daemon_config(directory)
 
 
