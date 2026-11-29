@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Bounded IKEv2/ESP + WireGuard deployment. No shell execution or key logging."""
 import argparse
+import hashlib
+import ssl
 import fcntl
 import json
 import os
@@ -263,6 +265,19 @@ class Topology:
             self.start_daemon(role)
         self.swan('e', '--initiate', '--child', 'inner-transport', '--timeout', '8')
 
+    def verify_loaded_ike_certificate(self, role, path):
+        # The guest daemon has its own VICI socket and receives a single local leaf.
+        pattern = r'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----'
+        expected = re.findall(pattern, path.read_text(), re.S)
+        loaded = re.findall(pattern, self.swan(role, '--list-certs', '--type', 'x509',
+                                               '--flag', 'none', '--pem'), re.S)
+        if not expected or len(loaded) != 1:
+            raise RuntimeError('VICI did not report the configured IKE certificate')
+        wanted = ssl.PEM_cert_to_DER_cert(expected[0])
+        if ssl.PEM_cert_to_DER_cert(loaded[0]) != wanted:
+            raise RuntimeError('VICI reported a different IKE certificate')
+        return hashlib.sha256(wanted).hexdigest()
+
     def start_daemon(self, role):
         """Restart only a process owned by this instance; never regenerate credentials."""
         if role not in ('e', 'o'):
@@ -285,6 +300,9 @@ class Topology:
                 raise RuntimeError('charon exited (private log retained)')
             try:
                 self.swan(role, '--load-all', '--file', str(directory / 'swanctl.conf'))
+                if self.credentials is not None:
+                    print('ike-leaf-loaded ' + role + ' ' + self.verify_loaded_ike_certificate(
+                        role, directory / 'x509/identity.pem'), flush=True)
                 return
             except RuntimeError:
                 time.sleep(1)

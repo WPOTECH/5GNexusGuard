@@ -176,7 +176,7 @@ def browser_revoke(base, credentials):
         expect(page.get_by_role("status").filter(has_text="Vault confirmed certificate revocation")).to_be_visible()
 
 
-def test(root, vault_bin, jar, browser):
+def test(root, vault_bin, jar, browser, ike_fixture_dir=None):
     transport = root_ca(root, "transport-test-ca")
     vault_key, vault_cert = leaf(root, "vault", transport, "extendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n")
     bootstrap = leaf(root, "bootstrap", transport, f"extendedKeyUsage=serverAuth\nsubjectAltName=DNS:{DNS}\n")
@@ -322,6 +322,36 @@ listener "tcp" {{
             ike = pki("/native/ike/issue", "POST", {"csr": ike_csr.read_text()})
             assert ike["identity"] == "endpoint.test" and "PRIVATE KEY" not in ike["chain"]
             passed("Vault IKE issuance validates identity, key and IKE usage")
+            if ike_fixture_dir:
+                fixture = ike_fixture_dir.resolve()
+                fixture.mkdir(mode=0o700)
+                gateway_key, gateway_csr = root / "gateway.key", root / "gateway.csr"
+                run("openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                    "-nodes", "-subj", "/CN=gateway.test", "-addext", "subjectAltName=DNS:gateway.test",
+                    "-keyout", str(gateway_key), "-out", str(gateway_csr))
+                vault("pki/roles/fixture-gateway", "POST", {"allowed_domains": ["gateway.test"],
+                      "allow_bare_domains": True, "allow_localhost": False, "allow_ip_sans": False,
+                      "key_type": "ec", "key_bits": 256, "server_flag": False, "client_flag": False,
+                      "basic_constraints_valid_for_non_ca": True, "ext_key_usage_oids": ["1.3.6.1.5.5.8.2.2"],
+                      "key_usage": ["DigitalSignature"], "ttl": "2h"})
+                gateway = json.loads(vault("pki/sign/fixture-gateway", "POST", {"csr": gateway_csr.read_text()}))["data"]
+                import runpy
+                profile = runpy.run_path(str(helper.with_name("config.py")))["profile"]
+                for role, local, remote, local_id, remote_id, key, chain in (
+                    ("e", "192.0.2.1", "192.0.2.2", "endpoint.test", "gateway.test", ike_key, ike["chain"]),
+                    ("o", "192.0.2.2", "192.0.2.1", "gateway.test", "endpoint.test", gateway_key,
+                     gateway["certificate"]),
+                ):
+                    dest = fixture / role
+                    for sub in ("private", "x509", "x509ca"):
+                        (dest / sub).mkdir(mode=0o700, parents=True)
+                    for name, text in (("private/identity.pem", key.read_text()), ("x509/identity.pem", chain),
+                                       ("x509ca/ca.pem", anchors),
+                                       ("swanctl.conf", profile(local, remote, local_id, remote_id, role == "o"))):
+                        path = dest / name
+                        path.write_text(text)
+                        path.chmod(0o600)
+
 
 
             config = {"endpoint": vault_base, "mount": "pki", "role": "mesh", "anchors": anchors,
@@ -447,7 +477,8 @@ if __name__ == "__main__":
     parser.add_argument("--jar", type=lambda value: Path(value).resolve(strict=True),
                         default="target/quarkus-app/quarkus-run.jar")
     parser.add_argument("--browser", action="store_true", help="Exercise administration through Playwright as well")
+    parser.add_argument("--ike-fixture-dir", type=Path, help="new private directory for ephemeral IKE fixture credentials")
     args = parser.parse_args()
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="nexus-pki-") as folder:
-        test(Path(folder), args.vault, args.jar, args.browser)
+        test(Path(folder), args.vault, args.jar, args.browser, args.ike_fixture_dir)

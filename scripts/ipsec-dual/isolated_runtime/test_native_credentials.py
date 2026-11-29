@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -10,6 +11,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from config import _local_ike_identity, profile
+from native import Topology
 from native_credentials import IKE, check_aa, check_ike
 
 
@@ -74,6 +76,20 @@ class NativeCredentialsTest(unittest.TestCase):
         cert, key, _ = self.pair('endpoint.test', ExtendedKeyUsageOID.SERVER_AUTH)
         with self.assertRaisesRegex(ValueError, 'does not permit IKE'):
             check_ike(cert, key, self.ca_file, 'endpoint.test')
+
+    def test_vici_readback_must_match_the_single_staged_leaf(self):
+        cert, _, fingerprint = self.pair('endpoint.test', IKE)
+        topology = Topology(self.root)
+        expected = cert.read_text()
+        with patch.object(topology, 'swan', return_value=expected) as swan:
+            self.assertEqual(fingerprint, topology.verify_loaded_ike_certificate('e', cert))
+            swan.assert_called_once_with('e', '--list-certs', '--type', 'x509', '--flag', 'none', '--pem')
+        with patch.object(topology, 'swan', return_value=self.ca_file.read_text()):
+            with self.assertRaisesRegex(RuntimeError, 'different IKE certificate'):
+                topology.verify_loaded_ike_certificate('e', cert)
+        with patch.object(topology, 'swan', return_value=expected + expected):
+            with self.assertRaisesRegex(RuntimeError, 'did not report'):
+                topology.verify_loaded_ike_certificate('e', cert)
 
     def test_rejects_expiry_wrong_key_and_untrusted_chain(self):
         cert, key, _ = self.pair('endpoint.test', expired=True)
