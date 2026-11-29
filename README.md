@@ -359,6 +359,19 @@ identity and the authority's pinned certificate fingerprint. The staged IKE
 key and chain must match their exact local DNS identity and permit digital
 signatures. IKE certificates may omit EKU or explicitly allow IKE. Roles
 that issue a TLS-only EKU require reissuance before IKE activation.
+
+Native Vault issuance uses the existing TLS-pinned Vault connection with
+separate role, mount, DNS and issuer settings under `mesh.pki.native.aa`
+and `mesh.pki.native.ike`. Each prefix accepts `.role`, `.mount`, `.dns`
+and `.issuer-ca-file`. Grant the Vault token access to the corresponding
+sign endpoints and configure native roles to emit end-entity Basic Constraints
+with `basic_constraints_valid_for_non_ca`. An authenticated PKI administrator can submit a same-origin
+POST to `/api/security/pki/native/aa/issue` with an empty JSON object or to
+`/api/security/pki/native/ike/issue` with a locally generated PEM CSR in
+`csr`. The AA CSR uses the current node identity. Both responses contain
+the validated public chain and fingerprint. The operator remains responsible
+for staging credentials and coordinating the AA fingerprint pin and native
+service restart.
 The add-on invokes its pinned, unattached `health_control` through
 `BPF_PROG_TEST_RUN` and attaches only `wg_ingress` and `resource_ingress` to
 the owned tunnel topology. The original reconstruction harness and its

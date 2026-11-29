@@ -7,7 +7,8 @@ import org.bouncycastle.asn1.x509.ExtensionsGenerator;
 import org.bouncycastle.asn1.x509.GeneralName;
 import org.bouncycastle.asn1.x509.GeneralNames;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
-import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequestBuilder;
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
+import org.bouncycastle.operator.ContentSigner;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -44,13 +45,18 @@ final class Certificates {
     }
 
     static String csr(String dns, KeyPair keys) throws Exception {
+        return csr(dns, SubjectPublicKeyInfo.getInstance(keys.getPublic().getEncoded()),
+                new JcaContentSignerBuilder("SHA256withECDSA").build(keys.getPrivate()));
+    }
+
+    static String csr(String dns, SubjectPublicKeyInfo publicKey,
+                      ContentSigner signer) throws Exception {
         var extensions = new ExtensionsGenerator();
         extensions.addExtension(Extension.subjectAlternativeName, false,
                 new GeneralNames(new GeneralName(GeneralName.dNSName, dns)));
-        var builder = new JcaPKCS10CertificationRequestBuilder(new X500Name("CN=" + dns), keys.getPublic());
+        var builder = new org.bouncycastle.pkcs.PKCS10CertificationRequestBuilder(new X500Name("CN=" + dns), publicKey);
         builder.addAttribute(PKCSObjectIdentifiers.pkcs_9_at_extensionRequest, extensions.generate());
-        return pem("CERTIFICATE REQUEST", builder.build(
-                new JcaContentSignerBuilder("SHA256withECDSA").build(keys.getPrivate())).getEncoded());
+        return pem("CERTIFICATE REQUEST", builder.build(signer).getEncoded());
     }
 
     static List<X509Certificate> validate(List<X509Certificate> chain, List<X509Certificate> anchors,
@@ -80,6 +86,13 @@ final class Certificates {
         signature.update(probe);
         if (!signature.verify(signed)) throw new CertificateException("Certificate does not match the local private key");
 
+        return trustedChain(chain, anchors, now);
+    }
+
+    static List<X509Certificate> trustedChain(List<X509Certificate> chain, List<X509Certificate> anchors,
+                                              Instant now) throws Exception {
+        var leaf = chain.getFirst();
+        leaf.checkValidity(Date.from(now));
         var trusted = new HashSet<TrustAnchor>();
         for (var anchor : anchors) {
             anchor.checkValidity(Date.from(now));

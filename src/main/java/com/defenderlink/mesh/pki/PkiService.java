@@ -328,7 +328,7 @@ public class PkiService {
         }
     }
 
-    private VaultPki vault() throws Exception {
+    synchronized VaultPki vault() throws Exception {
         if (vault == null) {
             var file = Path.of(tokenFile.orElseThrow());
             if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)

@@ -221,10 +221,23 @@ listener "tcp" {{
                   "key_usage": ["DigitalSignature"], "ttl": ttl, "max_ttl": "120h"})
 
         set_role("2h")
+        for name, dns, key_type, client, eku in (
+            ("native-aa", "aa-client.test", "ed25519", True, []),
+            ("native-ike", "endpoint.test", "ec", False, ["1.3.6.1.5.5.8.2.2"]),
+        ):
+            vault("pki/roles/" + name, "POST", {"allowed_domains": [dns], "allow_bare_domains": True,
+                  "allow_localhost": False, "allow_ip_sans": False, "key_type": key_type, "key_bits": 256,
+                  "server_flag": False, "client_flag": client, "ext_key_usage_oids": eku,
+                  "basic_constraints_valid_for_non_ca": True,
+                  "key_usage": ["DigitalSignature"], "ttl": "2h"})
+
         for name, permissions in (
             ("manager", 'path "pki/sign/mesh" { capabilities = ["update"] }\npath "pki/revoke" { capabilities = ["update"] }'),
             ("no-revoke", 'path "pki/sign/mesh" { capabilities = ["update"] }'),
         ):
+            if name == "manager":
+                permissions += '\npath "pki/sign/native-aa" { capabilities = ["update"] }'
+                permissions += '\npath "pki/sign/native-ike" { capabilities = ["update"] }'
             vault(f"sys/policies/acl/{name}", "PUT", {"policy": permissions}, 204)
 
         def token(policy):
@@ -252,6 +265,12 @@ listener "tcp" {{
             "mesh.pki.vault-token-file": str(token_file), "mesh.pki.vault-tls-ca": str(transport[1]),
             "mesh.pki.poll-interval": "1s",
         }
+        native_anchors = root / "native-issuer.pem"
+        native_anchors.write_text(anchors)
+        for profile, dns in (("aa", "aa-client.test"), ("ike", "endpoint.test")):
+            prefix = "mesh.pki.native." + profile + "."
+            settings.update({prefix + "dns": dns, prefix + "mount": "pki",
+                             prefix + "role": "native-" + profile, prefix + "issuer-ca-file": str(native_anchors)})
         argv = ["java", *(f"-D{k}={v}" for k, v in settings.items()), "-jar", str(jar)]
 
         def pki(path="", method="GET", body=None, context=admin_context, expected=200, headers=None):
@@ -279,6 +298,31 @@ listener "tcp" {{
             pki("/enroll", "POST", headers={}, expected=403)
             pki("/enroll", "POST", headers={"X-5GNexusGuard-PKI": "1", "Origin": "https://other.invalid"}, expected=403)
             passed("mTLS authorization and cross-origin mutation denial")
+            pki("/native/aa/issue", "POST", {}, context=viewer_context, expected=403)
+            aa = pki("/native/aa/issue", "POST", {})
+            aa_pem = root / "aa-issued.pem"
+            aa_pem.write_text(aa["chain"])
+            aa_key = subprocess.check_output(["openssl", "x509", "-in", str(aa_pem), "-noout", "-pubkey"])
+            aa_der = subprocess.check_output(["openssl", "pkey", "-pubin", "-outform", "DER"], input=aa_key)
+            assert aa_der[-32:].hex() == original_identity["nodeId"]
+            assert "PRIVATE KEY" not in aa["chain"]
+            passed("Vault AA issuance preserves local Ed25519 identity and returns only certificates")
+            aa_pem.chmod(0o600)
+            helper = Path(__file__).resolve().parent / "ipsec-dual/isolated_runtime/check_vault_aa_handshake.py"
+            subprocess.run(("/usr/bin/python3", "-B", str(helper), str(root / "native-aa"),
+                str(root / "data/identity/node.key"), str(aa_pem), str(native_anchors),
+                str(vault_cert), str(vault_key), str(transport[1]), aa["fingerprint"]), check=True)
+            passed("native Controller authenticates to AA with the Vault-issued Ed25519 leaf")
+
+            ike_key, ike_csr = root / "ike.key", root / "ike.csr"
+            run("openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                    "-nodes", "-subj", "/CN=endpoint.test", "-addext", "subjectAltName=DNS:endpoint.test",
+                    "-keyout", str(ike_key), "-out", str(ike_csr))
+            pki("/native/ike/issue", "POST", {"csr": "invalid"}, expected=400)
+            ike = pki("/native/ike/issue", "POST", {"csr": ike_csr.read_text()})
+            assert ike["identity"] == "endpoint.test" and "PRIVATE KEY" not in ike["chain"]
+            passed("Vault IKE issuance validates identity, key and IKE usage")
+
 
             config = {"endpoint": vault_base, "mount": "pki", "role": "mesh", "anchors": anchors,
                       "autoRenew": False, "renewalHours": 4}

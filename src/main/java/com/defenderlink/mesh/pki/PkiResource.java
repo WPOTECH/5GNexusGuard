@@ -20,6 +20,7 @@ import java.util.Map;
 @RolesAllowed("pki-admin")
 public class PkiResource {
     @Inject PkiService pki;
+    @Inject NativePkiIssuer nativeIssuer;
     @Inject SecurityIdentity identity;
     @Context HttpHeaders headers;
     @Context UriInfo uri;
@@ -40,6 +41,11 @@ public class PkiResource {
         });
     }
     @POST @Path("/verify") public Response verify() { return mutate(pki::verifyStatus); }
+
+    @POST @Path("/native/{profile}/issue")
+    public Response issueNative(@PathParam("profile") String profile, NativeRequest request) {
+        return mutate(() -> nativeIssuer.issue(profile, request == null ? null : request.csr()));
+    }
 
     private Response mutate(Work work) {
         var origin = headers.getHeaderString("Origin");
@@ -75,7 +81,8 @@ public class PkiResource {
         return Response.status(status).entity(body).header("Cache-Control", "no-store").build();
     }
 
-    @FunctionalInterface interface Work { PkiService.View run() throws Exception; }
+    @FunctionalInterface interface Work { Object run() throws Exception; }
+    public record NativeRequest(String csr) {}
     public record ImportRequest(String chain) {}
     public record RevocationRequest(String fingerprint, String reason) {}
 }
