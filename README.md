@@ -404,6 +404,13 @@ The add-on invokes its pinned, unattached `health_control` through
 the owned tunnel topology. The original reconstruction harness and its
 artifacts stay separate.
 
+Audit a signed revocation archive with
+`python3 scripts/ipsec-dual/isolated_runtime/audit_atomic_revocation.py /path/to/evidence.tar.gz`.
+The audit requires live atomic health readback, the unchanged signed deadline,
+matching TC program identities, closed maps after revoke and denied post-event
+TCP probes for both established and new connections. It reads the original
+archive in place and preserves the harness error in its output.
+
 On Linux with Python `cryptography` installed, run the unprivileged
 Java-to-native inbox regression with
 `mvn -Dmesh.test.native-ipc=true -Dtest=NativeV2InboxTest test` from a clean build

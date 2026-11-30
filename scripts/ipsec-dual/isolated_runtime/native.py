@@ -97,6 +97,35 @@ def firewall(role, inputs='', outputs='', forwards='', extra=''):
 }}''')
 
 
+def start_local_ike(directory, namespace, swan, role, register, readback):
+    """Start one owned daemon in an already provisioned local namespace."""
+    if not directory.is_absolute() or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', namespace):
+        raise ValueError('literal local namespace and absolute credential directory required')
+    (directory / 'vici').unlink(missing_ok=True)
+    with (directory / 'charon.log').open('a') as log:
+        child = subprocess.Popen(['ip', 'netns', 'exec', namespace,
+            'env', 'STRONGSWAN_CONF=' + str(directory / 'strongswan.conf'),
+            'unshare', '-m', '--propagation', 'private', 'sh', '-c',
+            'mount -t tmpfs tmpfs /run && exec /usr/lib/ipsec/charon'], stdout=log, stderr=log)
+    try:
+        register(child)
+        for _ in range(5):
+            if child.poll() is not None:
+                raise RuntimeError('charon exited (private log retained)')
+            try:
+                swan(role, '--load-all', '--file', str(directory / 'swanctl.conf'))
+                readback(directory)
+                return
+            except RuntimeError:
+                time.sleep(1)
+        raise RuntimeError('charon readiness timed out')
+    except BaseException:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=3)
+        raise
+
+
 class IkeRotationRejected(RuntimeError):
     """Replacement failed and previous credentials reauthenticated."""
 
@@ -291,31 +320,17 @@ class Topology:
         old = self.daemon_roles.get(role)
         if old is not None and old.poll() is None:
             raise RuntimeError('refusing to replace live charon')
-        directory = self.state / role
-        # A killed charon can leave its private VICI socket behind.
-        (directory / 'vici').unlink(missing_ok=True)
-        with open(directory / 'charon.log', 'a') as log:
-            child = subprocess.Popen(['ip', 'netns', 'exec', NAMES[role],
-                'env', 'STRONGSWAN_CONF=' + str(directory / 'strongswan.conf'),
-                'unshare', '-m', '--propagation', 'private', 'sh', '-c',
-                'mount -t tmpfs tmpfs /run && exec /usr/lib/ipsec/charon'], stdout=log, stderr=log)
-        self.daemons.append(child)
-        self.daemon_roles[role] = child
-        for _ in range(5):
-            if child.poll() is not None:
-                raise RuntimeError('charon exited (private log retained)')
-            try:
-                self.swan(role, '--load-all', '--file', str(directory / 'swanctl.conf'))
-                if self.credentials is not None:
-                    print('ike-leaf-loaded ' + role + ' ' + self.verify_loaded_ike_certificate(
-                        role, directory / 'x509/identity.pem'), flush=True)
-                return
-            except RuntimeError:
-                time.sleep(1)
-        # Never leave a live but unloaded process that subsequent retries adopt.
-        child.kill()
-        child.wait(timeout=3)
-        raise RuntimeError('charon readiness timed out')
+
+        def register(child):
+            self.daemons.append(child)
+            self.daemon_roles[role] = child
+
+        def readback(directory):
+            if self.credentials is not None:
+                print('ike-leaf-loaded ' + role + ' ' + self.verify_loaded_ike_certificate(
+                    role, directory / 'x509/identity.pem'), flush=True)
+
+        start_local_ike(self.state / role, NAMES[role], self.swan, role, register, readback)
 
     def rotate_ipsec(self, candidate, revoke):
         """Replace credentials in the owned topology under a closed packet gate."""

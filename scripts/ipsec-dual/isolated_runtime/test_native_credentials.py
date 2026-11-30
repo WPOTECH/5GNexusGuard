@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from config import _local_ike_identity, profile
-from native import IkeRotationRejected, Topology
+from native import IkeRotationRejected, Topology, start_local_ike
 from authorization_aa_v2 import credential_check_message
 from native_credentials import IKE, activate_aa_leaf, check_aa, check_ike
 
@@ -117,6 +117,19 @@ class NativeCredentialsTest(unittest.TestCase):
         with patch.object(topology, 'swan', return_value=expected + expected):
             with self.assertRaisesRegex(RuntimeError, 'did not report'):
                 topology.verify_loaded_ike_certificate('e', cert)
+
+    def test_local_ike_failure_kills_only_the_started_child(self):
+        child = Mock()
+        child.poll.return_value = None
+        register, swan, verify = Mock(), Mock(), Mock()
+        verify.side_effect = RuntimeError('leaf mismatch')
+        with patch('native.subprocess.Popen', return_value=child) as launch, patch('native.time.sleep'):
+            with self.assertRaisesRegex(RuntimeError, 'readiness timed out'):
+                start_local_ike(self.root, 'local-node', swan, 'o', register, verify)
+        self.assertEqual(['ip', 'netns', 'exec', 'local-node'], launch.call_args.args[0][:4])
+        register.assert_called_once_with(child)
+        child.kill.assert_called_once_with()
+        child.wait.assert_called_once_with(timeout=3)
 
     def test_ike_activation_failure_reauthenticates_old_credentials_under_closed_gate(self):
         state = self.root / 'live'
