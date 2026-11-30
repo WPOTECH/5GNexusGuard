@@ -343,22 +343,34 @@ listener "tcp" {{
                 gateway = json.loads(vault("pki/sign/fixture-gateway", "POST", {"csr": gateway_csr.read_text()}))["data"]
                 import runpy
                 profile = runpy.run_path(str(helper.with_name("config.py")))["profile"]
-                for role, local, remote, local_id, remote_id, key, chain in (
+                replacement = fixture / "replacement"
+                replacement.mkdir(mode=0o700)
+                for role, local, remote, local_id, remote_id, key, old_chain in (
                     ("e", "192.0.2.1", "192.0.2.2", "endpoint.test", "gateway.test", ike_key, ike["chain"]),
                     ("o", "192.0.2.2", "192.0.2.1", "gateway.test", "endpoint.test", gateway_key,
                      gateway["certificate"]),
                 ):
-                    dest = fixture / role
-                    for sub in ("private", "x509", "x509ca"):
-                        (dest / sub).mkdir(mode=0o700, parents=True)
-                    for name, text in (("private/identity.pem", key.read_text()), ("x509/identity.pem", chain),
-                                       ("x509ca/ca.pem", anchors),
-                                       ("swanctl.conf", profile(local, remote, local_id, remote_id, role == "o"))):
-                        path = dest / name
-                        path.write_text(text)
-                        path.chmod(0o600)
-
-
+                    new_key, new_csr = root / f"{role}-replacement.key", root / f"{role}-replacement.csr"
+                    run("openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                        "-nodes", "-subj", f"/CN={local_id}", "-addext", f"subjectAltName=DNS:{local_id}",
+                        "-keyout", str(new_key), "-out", str(new_csr))
+                    if role == "e":
+                        new_chain = pki("/native/ike/issue", "POST", {"csr": new_csr.read_text()})["chain"]
+                    else:
+                        new_chain = json.loads(vault("pki/sign/fixture-gateway", "POST",
+                                                    {"csr": new_csr.read_text()}))["data"]["certificate"]
+                    for generation, private_key, chain in ((fixture, key, old_chain),
+                                                           (replacement, new_key, new_chain)):
+                        dest = generation / role
+                        dest.mkdir(mode=0o700)
+                        for sub in ("private", "x509", "x509ca"):
+                            (dest / sub).mkdir(mode=0o700)
+                        for name, text in (("private/identity.pem", private_key.read_text()),
+                                           ("x509/identity.pem", chain), ("x509ca/ca.pem", anchors),
+                                           ("swanctl.conf", profile(local, remote, local_id, remote_id, role == "o"))):
+                            path = dest / name
+                            path.write_text(text)
+                            path.chmod(0o600)
 
             config = {"endpoint": vault_base, "mount": "pki", "role": "mesh", "anchors": anchors,
                       "autoRenew": False, "renewalHours": 4}

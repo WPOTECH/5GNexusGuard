@@ -10,6 +10,8 @@ from pathlib import Path
 import re
 import signal
 import stat
+import tempfile
+import shutil
 import subprocess
 import sys
 import time
@@ -93,6 +95,10 @@ def firewall(role, inputs='', outputs='', forwards='', extra=''):
  {forwards}
  }}
 }}''')
+
+
+class IkeRotationRejected(RuntimeError):
+    """Replacement failed and previous credentials reauthenticated."""
 
 
 class Topology:
@@ -310,6 +316,64 @@ class Topology:
         child.kill()
         child.wait(timeout=3)
         raise RuntimeError('charon readiness timed out')
+
+    def rotate_ipsec(self, candidate, revoke):
+        """Replace credentials in the owned topology under a closed packet gate."""
+        from config import provision_operator
+
+        if self.credentials is None:
+            raise ValueError('explicit IKE credentials required for rotation')
+        with tempfile.TemporaryDirectory(prefix='ike-rotation-', dir=self.state) as temporary:
+            work = Path(temporary)
+            staged, previous = work / 'staged', work / 'previous'
+            staged.mkdir(mode=0o700)
+            previous.mkdir(mode=0o700)
+            provision_operator(staged, candidate)
+            for role in ('e', 'o'):
+                if (staged / role / 'swanctl.conf').read_bytes() != (self.state / role / 'swanctl.conf').read_bytes():
+                    raise ValueError('IKE rotation cannot change the connection profile')
+                if (staged / role / 'x509ca/ca.pem').read_bytes() != (self.state / role / 'x509ca/ca.pem').read_bytes():
+                    raise ValueError('IKE rotation cannot change trust anchors')
+                # Render the eventual socket location before publishing the directory.
+                conf = staged / role / 'strongswan.conf'
+                conf.write_text(conf.read_text().replace(str(staged / role), str(self.state / role)))
+
+            def stop_daemons():
+                for role in ('e', 'o'):
+                    child = self.daemon_roles.get(role)
+                    if child is not None and child.poll() is None:
+                        child.terminate()
+                        try:
+                            child.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            child.kill()
+                            child.wait(timeout=3)
+
+            def establish():
+                for role in ('o', 'e'):
+                    self.start_daemon(role)
+                self.swan('e', '--initiate', '--child', 'inner-transport', '--timeout', '8')
+                if not self.ipsec_ready():
+                    raise RuntimeError('fresh IKE and CHILD_SA reconciliation failed')
+
+            revoke()
+            stop_daemons()
+            try:
+                for role in ('e', 'o'):
+                    (self.state / role).rename(previous / role)
+                    (staged / role).rename(self.state / role)
+                establish()
+            except Exception as failure:
+                stop_daemons()
+                for role in ('e', 'o'):
+                    backup = previous / role
+                    if backup.exists():
+                        current = self.state / role
+                        if current.exists():
+                            shutil.rmtree(current)
+                        backup.rename(current)
+                establish()
+                raise IkeRotationRejected('IKE replacement rejected; previous credentials reauthenticated') from failure
 
     def recover_ipsec(self):
         """Fail closed before bounded recovery; stale kernel SAs are not readiness."""

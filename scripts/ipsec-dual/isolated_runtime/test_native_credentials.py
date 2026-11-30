@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from config import _local_ike_identity, profile
-from native import Topology
+from native import IkeRotationRejected, Topology
 from authorization_aa_v2 import credential_check_message
 from native_credentials import IKE, activate_aa_leaf, check_aa, check_ike
 
@@ -117,6 +117,33 @@ class NativeCredentialsTest(unittest.TestCase):
         with patch.object(topology, 'swan', return_value=expected + expected):
             with self.assertRaisesRegex(RuntimeError, 'did not report'):
                 topology.verify_loaded_ike_certificate('e', cert)
+
+    def test_ike_activation_failure_reauthenticates_old_credentials_under_closed_gate(self):
+        state = self.root / 'live'
+        state.mkdir()
+        topology = Topology(state, self.root / 'original')
+        revoke = Mock()
+
+        def create(bundle, content):
+            for role in ('e', 'o'):
+                directory = bundle / role
+                (directory / 'x509ca').mkdir(parents=True)
+                (directory / 'swanctl.conf').write_text('same profile')
+                (directory / 'strongswan.conf').write_text(str(directory / 'vici'))
+                (directory / 'x509ca/ca.pem').write_text('same issuer')
+                (directory / 'credential').write_text(content)
+
+        create(state, 'old')
+        with patch('config.provision_operator', side_effect=lambda destination, _: create(destination, 'new')), \
+             patch.object(topology, 'start_daemon'), \
+             patch.object(topology, 'swan', side_effect=[RuntimeError('reauth rejected'), 'connected']) as swan, \
+             patch.object(topology, 'ipsec_ready', return_value=True):
+            with self.assertRaises(IkeRotationRejected):
+                topology.rotate_ipsec(self.root / 'candidate', revoke)
+        revoke.assert_called_once()
+        self.assertEqual(2, swan.call_count)
+        for role in ('e', 'o'):
+            self.assertEqual('old', (state / role / 'credential').read_text())
 
     def test_rejects_expiry_wrong_key_and_untrusted_chain(self):
         cert, key, _ = self.pair('endpoint.test', expired=True)

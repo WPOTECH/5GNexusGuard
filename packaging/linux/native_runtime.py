@@ -100,7 +100,7 @@ def authority(cfg):
 
 
 def supervisor(cfg):
-    from native import Topology, NAMES
+    from native import IkeRotationRejected, Topology, NAMES
     from native_control_v2 import Controller, private_read, private_directory, atomic_private_write
     from kernel_gate_publisher_v2 import Publisher, FreshHealth, AtomicHealthMap, command
     from cryptography.hazmat.primitives import serialization
@@ -126,6 +126,28 @@ def supervisor(cfg):
     vici_clients = {}
     transport = Path(tempfile.mkdtemp(prefix='transport-', dir=STATE))
     status = Path(control['directory'])/'status.json'
+    ike_request = status.with_name('ike-rotation.json')
+    ike_result = status.with_name('ike-rotation-result.json')
+    ike_candidates = STATE / 'ike-candidates'
+    ike_active = STATE / 'ike-active.json'
+    attempted_rotation = None
+
+    def candidate_path(identifier):
+        if type(identifier) is not str or not re.fullmatch(r'[0-9a-f]{32}', identifier):
+            raise ValueError('invalid IKE candidate identifier')
+        private_directory(ike_candidates)
+        return private_directory(ike_candidates / identifier)
+
+    credentials = Path(cfg['credentials'])
+    try:
+        retained = json.loads(private_read(ike_active, limit=1024))
+    except FileNotFoundError:
+        retained = None
+    if retained and retained['boot_id'] == cfg['boot_id']:
+        if retained['deployment_credentials'] != cfg['credentials']:
+            raise ValueError('active IKE state does not match the armed deployment')
+        credentials = candidate_path(retained['candidate'])
+
     timings = (deque(maxlen=16384) if cfg['profile'] == 'DISPOSABLE_VM'
                and os.environ.get('NEXUSGUARD_HEALTH_TIMING') == '1' else None)
 
@@ -153,7 +175,7 @@ def supervisor(cfg):
     try:
         # Default Topology callers retain their existing Docker guard. This new
         # installed adapter proves an explicit NIC-free VM instead.
-        topology = Topology(transport, Path(cfg['credentials']), isolation_guard=configuration)
+        topology = Topology(transport, credentials, isolation_guard=configuration)
         topology.create()
         if PINS.exists(): raise ValueError('refusing to adopt existing kernel pins')
         PINS.mkdir(mode=0o700); owned_pins=True
@@ -164,13 +186,19 @@ def supervisor(cfg):
                 return command(['nsenter','--net=/run/netns/'+NAMES['i'],'--',*args],input=input)
             return command(['ip','netns','exec',NAMES['i'],*args],input=input)
         from vici_health import HealthVici
-        for role in ('e', 'o'):
-            vici_clients[role] = HealthVici(transport/role/'vici', topology.daemon_roles[role].pid)
-        health = FreshHealth([topology.daemon_roles[r].pid for r in ('e','o')],
-            'wg-inner','resource',NAMES['e'],NAMES['o'],NAMES['i'],vici_dir=transport,
-            parallel=True, vici_clients=vici_clients, timing=timing if timings is not None else None)
-        if timings is not None:
-            health.run = traced_command(health.run)
+        def bind_health():
+            for client in vici_clients.values():
+                client.close()
+            for role in ('e', 'o'):
+                vici_clients[role] = HealthVici(transport/role/'vici', topology.daemon_roles[role].pid)
+            probe = FreshHealth([topology.daemon_roles[r].pid for r in ('e','o')],
+                'wg-inner','resource',NAMES['e'],NAMES['o'],NAMES['i'],vici_dir=transport,
+                parallel=True, vici_clients=vici_clients, timing=timing if timings is not None else None)
+            if timings is not None:
+                probe.run = traced_command(probe.run)
+            return probe
+
+        health = bind_health()
         # The existing scoped gate has two independent nft forward hooks. No
         # wall-clock lease or unsigned Java export is used by this adapter.
         publisher = Publisher(instance,traced_command(inner) if timings is not None else inner,
@@ -187,6 +215,41 @@ def supervisor(cfg):
             cycle_start = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
             timing('cycle_start', cycle_start)
             next_poll = cycle_start + 80_000_000
+            try:
+                item = private_read(ike_request, limit=1024)
+            except FileNotFoundError:
+                item = None
+            except (OSError, ValueError):
+                item = None
+                atomic_private_write(ike_result, b'{"state":"INVALID_REQUEST"}')
+            if item is not None and item != attempted_rotation:
+                attempted_rotation = item
+                outcome = 'REJECTED'
+                identifier = None
+                try:
+                    request = json.loads(item)
+                    if type(request) is not dict or set(request) != {'candidate'}:
+                        raise ValueError('invalid IKE rotation request')
+                    identifier = request['candidate']
+                    try:
+                        replacement = candidate_path(identifier)
+                    except FileNotFoundError as absent:
+                        raise ValueError('IKE candidate not found') from absent
+                    if replacement != credentials:
+                        topology.rotate_ipsec(replacement, publisher.revoke)
+                        atomic_private_write(ike_active, json.dumps(dict(
+                            boot_id=cfg['boot_id'], deployment_credentials=cfg['credentials'],
+                            candidate=identifier)).encode())
+                        credentials = replacement
+                    outcome = 'ACTIVE'
+                except IkeRotationRejected:
+                    outcome = 'ROLLED_BACK'
+                except ValueError:
+                    pass
+                if outcome in ('ACTIVE', 'ROLLED_BACK'):
+                    health = bind_health()
+                    publisher.health_check = health
+                atomic_private_write(ike_result, json.dumps(dict(candidate=identifier, state=outcome)).encode())
             permitted = publisher.tick()
             tick_done = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
             if getattr(health, 'parallel', False) and publisher.health_deadline:

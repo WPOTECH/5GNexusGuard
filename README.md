@@ -385,6 +385,20 @@ and restores the old file on a failed post-install check. Once the new
 credential is active, reduce the node's pin entry to the new fingerprint.
 Credential receipts carry no service authorization.
 
+For IKE replacement in an armed guest, stage two Vault-issued credential
+sets under `/var/lib/defenderlink-native/ike-candidates/<32-lowercase-hex-id>`
+using the same layout as the original credentials. The connection profiles
+and trust anchors must match the active deployment. Atomically place a
+private `ike-rotation.json` containing `{"candidate":"<id>"}` in the
+supervisor control directory. The supervisor closes the packet gate, restarts
+its owned daemons, reads back the intended leaves and verifies fresh IKE and
+CHILD_SAs. It writes `ike-rotation-result.json` and remembers a successful
+candidate for restart in the same armed boot. Replacement failure restores
+the previous credential directories and requires fresh IKE authentication
+before reporting rollback. Any previously published epoch remains closed.
+The operator provisions the candidate and configures it as the deployment
+credential source when arming a new boot.
+
 The add-on invokes its pinned, unattached `health_control` through
 `BPF_PROG_TEST_RUN` and attaches only `wg_ingress` and `resource_ingress` to
 the owned tunnel topology. The original reconstruction harness and its
