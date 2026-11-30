@@ -411,6 +411,11 @@ directory. The test exercises the native receiver's acceptance, signed revoke,
 and replay denial across restart with ephemeral keys. AA attestation is
 unavailable in this test, so the controller must keep access denied.
 
-The dashboard exposes authorization preparation and exporter status.
+The dashboard exposes authorization preparation, exporter status and
+read-only supervisor observations. The native runtime report is visible to
+mesh administrators with an authenticated client certificate. It expires
+old observations and shows native authorization separately from the
+application's signed ledger lease. The tunnel observations come from the
+supervisor's health probe, so they can be absent when no grant is eligible.
 Two-node packet acceptance, interactive tunnel lifecycle, and Vault activation
 of AA and strongSwan credentials are separate from HTTPS PKI support.

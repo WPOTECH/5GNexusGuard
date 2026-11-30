@@ -250,6 +250,8 @@ def supervisor(cfg):
                     health = bind_health()
                     publisher.health_check = health
                 atomic_private_write(ike_result, json.dumps(dict(candidate=identifier, state=outcome)).encode())
+            health.observed_wireguard = None
+            health.observed_ipsec = None
             permitted = publisher.tick()
             tick_done = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
             if getattr(health, 'parallel', False) and publisher.health_deadline:
@@ -260,8 +262,10 @@ def supervisor(cfg):
                 timing('remaining_renewal_margin', publisher.health_deadline - tick_done)
             atomic_private_write(status,json.dumps(dict(profile=cfg['profile'],production_admission=False,
                 supervisor_pid=os.getpid(),observed_boottime_ns=time.clock_gettime_ns(time.CLOCK_BOOTTIME),
-                session=instance.session,authorization=instance.admission.status,
-                kernel_permitted=bool(permitted),deadline_boottime_ns=instance.admission.deadline,
+                boot_id=cfg['boot_id'], session=instance.session, authorization=instance.admission.status,
+                kernel_permitted=bool(permitted), deadline_boottime_ns=instance.admission.deadline,
+                health_deadline_boottime_ns=publisher.health_deadline,
+                ipsec_observed=health.observed_ipsec, wireguard_observed=health.observed_wireguard,
                 transport_state=str(transport),namespaces=NAMES)).encode())
             timing('cycle_end', permitted)
             timing('next_scheduled_wake', next_poll)

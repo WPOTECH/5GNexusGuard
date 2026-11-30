@@ -518,6 +518,8 @@ class FreshHealth:
         self.parallel = parallel
         self.vici_clients = vici_clients
         self.health_timing = timing
+        self.observed_wireguard = None
+        self.observed_ipsec = None
 
     @staticmethod
     def _start(pid):
@@ -684,7 +686,9 @@ insert rule inet ipsec_dual input iifname "{self.wg}" ip saddr 10.79.0.2 ip dadd
             if not wireguard:
                 return None
             associations, counters = vici(), xfrm()
-        if not wireguard or not all(associations) or not all(counters) or not self._identities():
+        self.observed_wireguard = bool(wireguard)
+        self.observed_ipsec = False
+        if not all(associations) or not all(counters) or not self._identities():
             self._diagnose('snapshot_prerequisite', dict(wireguard=bool(wireguard),
                 vici=[bool(item) for item in associations], xfrm=[bool(item) for item in counters],
                 daemons=list(self.pids.items()) if hasattr(self, 'pids') else []))
@@ -703,6 +707,9 @@ insert rule inet ipsec_dual input iifname "{self.wg}" ip saddr 10.79.0.2 ip dadd
                 self._diagnose('vici_generation_changed')
                 return None
         elif endpoint != gateway:
+            return None
+        self.observed_ipsec = True
+        if not wireguard:
             return None
         return (wireguard, associations, spis), counts
 

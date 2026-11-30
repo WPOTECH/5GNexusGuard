@@ -7,6 +7,7 @@ import com.defenderlink.mesh.tunnel.TunnelManager;
 import com.defenderlink.mesh.tunnel.TunnelManager.ActiveTunnel;
 import com.defenderlink.mesh.tunnel.WireGuardProbe;
 import com.defenderlink.mesh.tunnel.nativeaccess.NativePolicyExporter;
+import com.defenderlink.mesh.tunnel.nativeaccess.NativeRuntimeObservation;
 import io.quarkus.security.credential.CertificateCredential;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.annotation.security.RolesAllowed;
@@ -31,6 +32,7 @@ import java.util.Map;
 public class TunnelObservationsResource {
     @Inject TunnelManager tunnels;
     @Inject NativePolicyExporter nativeExporter;
+    @Inject NativeRuntimeObservation nativeRuntime;
     @Inject LedgerStore ledger;
     @Inject EgressProxy egress;
     @Inject NodeIdentity local;
@@ -53,6 +55,14 @@ public class TunnelObservationsResource {
         Response denied = requireAdministrator();
         if (denied != null) return denied;
         return Response.ok(nativeExporter.status()).header("Cache-Control", "no-store").build();
+    }
+
+    @GET
+    @Path("/native-runtime")
+    public Response nativeRuntimeStatus() {
+        Response denied = requireAdministrator();
+        if (denied != null) return denied;
+        return Response.ok(nativeRuntime.read()).header("Cache-Control", "no-store").build();
     }
 
     @POST

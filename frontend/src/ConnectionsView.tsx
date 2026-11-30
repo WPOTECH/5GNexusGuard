@@ -16,6 +16,19 @@ type Observation = {
 
 type ExporterStatus = { state: string; serviceId: string | null; peerNodeId: string | null };
 
+type NativeObservation = {
+  supervisor: string; outerIpsec: string; innerWireGuard: string; authorization: string;
+  kernelGrant: string; ledgerLease: string; leaseExpiresAt: string | null;
+};
+
+const nativeLabels: Record<string, string> = {
+  DISABLED: 'Disabled', UNAVAILABLE: 'Unavailable', STOPPED: 'Stopped', OBSERVED: 'Observed in last sample',
+  STALE: 'Supervisor evidence expired', UNOBSERVED: 'No recent measurement', CHECK_FAILED: 'Check failed',
+  UNKNOWN: 'Unknown', UNCONFIRMED: 'No current grant confirmed', CURRENT: 'Current signed lease',
+  DENIED: 'Denied', EXPIRED: 'Expired', AUTHORIZED: 'Authorized by supervisor',
+  PENDING_FRESH_APPROVAL: 'Waiting for signed approval', REVOKED: 'Revoked',
+};
+
 const exporterLabels: Record<string, string> = {
   DISABLED: 'Disabled', WAITING_FOR_APPROVAL: 'Waiting for signed approval',
   APPROVAL_EXPORTED: 'Last approval exported', APPROVAL_DENIED: 'Last approval denied',
@@ -32,6 +45,8 @@ function date(value: string | null) {
 export function ConnectionsView() {
   const [mode, setMode] = useState('STANDARD');
   const [exporter, setExporter] = useState<ExporterStatus | null>(null);
+  const [native, setNative] = useState<NativeObservation | null>(null);
+  const [runtimeError, setRuntimeError] = useState(false);
   const [exporterError, setExporterError] = useState(false);
   const [rows, setRows] = useState<Observation[] | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -74,17 +89,22 @@ export function ConnectionsView() {
     let timer: number | undefined;
     async function poll() {
       try {
-        const response = await fetch(STATUS + '/native-exporter', { signal: controller.signal });
-        if (!response.ok) throw new Error('Exporter status unavailable');
-        const result: ExporterStatus = await response.json();
+        const results = await Promise.allSettled([
+          fetch(STATUS + '/native-exporter', { signal: controller.signal }).then(response => {
+            if (!response.ok) throw new Error('Exporter status unavailable');
+            return response.json() as Promise<ExporterStatus>;
+          }),
+          fetch(STATUS + '/native-runtime', { signal: controller.signal }).then(response => {
+            if (!response.ok) throw new Error('Supervisor status unavailable');
+            return response.json() as Promise<NativeObservation>;
+          }),
+        ]);
         if (controller.signal.aborted) return;
-        setExporter(result);
-        setExporterError(false);
-      } catch {
-        if (!controller.signal.aborted) {
-          setExporter(null);
-          setExporterError(true);
-        }
+        const [exporterResult, runtimeResult] = results;
+        setExporter(exporterResult.status === 'fulfilled' ? exporterResult.value : null);
+        setExporterError(exporterResult.status === 'rejected');
+        setNative(runtimeResult.status === 'fulfilled' ? runtimeResult.value : null);
+        setRuntimeError(runtimeResult.status === 'rejected');
       } finally {
         if (!controller.signal.aborted) timer = window.setTimeout(poll, 5_000);
       }
@@ -126,8 +146,17 @@ export function ConnectionsView() {
       </SectionHeader>
       {mode === 'DUAL_TUNNEL' ? (
         <Card>
-          <h2>DUAL_TUNNEL administration unavailable</h2>
-          <p>This application has no connected native supervisor for IKE, CHILD_SA, inner WireGuard or kernel enforcement status.</p>
+          <h2>DUAL_TUNNEL runtime</h2>
+          <p role="status">Native supervisor · {runtimeError ? 'Status unavailable'
+            : native ? nativeLabels[native.supervisor] ?? 'Unknown' : 'Reading status…'}</p>
+          {native && <dl>
+            <dt>Outer IPsec</dt><dd>{nativeLabels[native.outerIpsec] ?? 'Unknown'}</dd>
+            <dt>Inner WireGuard</dt><dd>{nativeLabels[native.innerWireGuard] ?? 'Unknown'}</dd>
+            <dt>Native authorization</dt><dd>{nativeLabels[native.authorization] ?? 'Unknown'}</dd>
+            <dt>Kernel grant</dt><dd>{nativeLabels[native.kernelGrant] ?? 'Unknown'}</dd>
+            <dt>Ledger lease</dt><dd>{nativeLabels[native.ledgerLease] ?? 'Unknown'}</dd>
+            <dt>Ledger lease expires</dt><dd>{date(native.leaseExpiresAt)}</dd>
+          </dl>}
           <p role="status">Native authorization exporter · {exporterError ? 'Status unavailable'
             : exporter ? exporterLabels[exporter.state] ?? 'Unknown' : 'Reading status…'}</p>
           {exporter?.serviceId && <p>Exporter service · <code>{exporter.serviceId}</code></p>}

@@ -71,6 +71,9 @@ def test(root):
         call(CONTACTS, "POST", contact, 403, headers=dict(mutation, Origin="https://unrelated.invalid"))
         call(CONTACTS, "POST", dict(contact, nodeId="0" * 64), 400, headers=mutation)
         denied_without_certificate(TUNNELS)
+        denied_without_certificate(TUNNELS + "/native-runtime")
+        call(TUNNELS + "/native-runtime", expected=403, context=viewer_context)
+        assert json.loads(call(TUNNELS + "/native-runtime"))["supervisor"] == "DISABLED"
         denied_without_certificate(TUNNELS + "/native-exporter")
         call(TUNNELS + "/native-exporter", expected=403, context=viewer_context)
         assert json.loads(call(TUNNELS + "/native-exporter"))["state"] == "DISABLED"
@@ -104,7 +107,8 @@ def test(root):
             page.get_by_role("button", name="Tunnels", exact=True).click()
             expect(page.get_by_text("No STANDARD tunnels are tracked", exact=False)).to_be_visible()
             page.get_by_label("Connection mode").select_option("DUAL_TUNNEL")
-            expect(page.get_by_role("heading", name="DUAL_TUNNEL administration unavailable")).to_be_visible()
+            expect(page.get_by_role("heading", name="DUAL_TUNNEL runtime")).to_be_visible()
+            expect(page.get_by_role("status").filter(has_text="Native supervisor · Disabled")).to_be_visible()
             expect(page.get_by_role("status").filter(has_text="Native authorization exporter · Disabled")).to_be_visible()
             page.get_by_role("button", name="Services", exact=True).click()
             page.get_by_role("button", name="+ Expose Service", exact=True).click()
