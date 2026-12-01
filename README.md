@@ -410,6 +410,9 @@ The audit requires live atomic health readback, the unchanged signed deadline,
 matching TC program identities, closed maps after revoke and denied post-event
 TCP probes for both established and new connections. It reads the original
 archive in place and preserves the harness error in its output.
+The guest completion helper reads `packet/p1.json` and writes
+`before-ready.json` only after checking the report, packet evidence and
+guest cleanup.
 
 On Linux with Python `cryptography` installed, run the unprivileged
 Java-to-native inbox regression with

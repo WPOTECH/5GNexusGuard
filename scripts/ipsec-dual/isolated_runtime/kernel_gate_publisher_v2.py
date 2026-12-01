@@ -7,6 +7,7 @@ import argparse
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 import ctypes
 import hashlib
+import ipaddress
 import json
 import os
 import secrets
@@ -743,23 +744,84 @@ insert rule inet ipsec_dual input iifname "{self.wg}" ip saddr 10.79.0.2 ip dadd
         if before is None:
             self._diagnose('pre_echo_snapshot_rejected')
             return False
-        # ping's per-process random echo identifier/sequence and pattern bind a
-        # new response to this invocation. A successful exit alone is insufficient.
+        return self._echo_between_snapshots(before, run, deadline, self.endpoint_ns,
+                                            '10.79.0.1', '10.79.0.2')
+
+    def _echo_between_snapshots(self, before, run, deadline, namespace, local, peer):
+        # Each invocation binds a fresh echo and requires bidirectional ESP progress.
         nonce = secrets.token_hex(16)
-        result = (run or self.run)(['ip','netns','exec',self.endpoint_ns,'ping','-n','-c','1',
-                           '-W','1','-I','10.79.0.1','-s','32','-p',nonce,'10.79.0.2'])
+        result = (run or self.run)(['ip', 'netns', 'exec', namespace, 'ping', '-n', '-c', '1',
+                                   '-W', '1', '-I', local, '-s', '32', '-p', nonce, peer])
         after = self._snapshot(run, deadline) if run else self._snapshot()
-        healthy = (after is not None and before[0] == after[0] and
-                re.search(r'(?m)^\d+ bytes from 10\.79\.0\.2: icmp_seq=1\b', result) is not None and
-                'wrong data byte' not in result and
-                '1 received' in result and '1 packets transmitted' in result and
-                all(new > old for old,new in zip(before[1],after[1])))
+        healthy = (after is not None and before[0] == after[0]
+                and re.search(r'(?m)^\d+ bytes from ' + re.escape(peer) + r': icmp_seq=1\b', result) is not None
+                and 'wrong data byte' not in result and '1 received' in result
+                and '1 packets transmitted' in result
+                and all(new > old for old, new in zip(before[1], after[1])))
         if not healthy:
             self._diagnose('post_echo_snapshot_rejected', dict(
                 snapshot_present=after is not None,
                 same_association=after is not None and before[0] == after[0],
                 before_bytes=before[1], after_bytes=after[1] if after else None))
         return healthy
+
+
+class LocalHealth(FreshHealth):
+    """Bounded health reconciliation using only one node's process and kernel."""
+
+    def __init__(self, pid, namespace, wg, local_inner, peer_inner, local_ike, peer_ike,
+                 local_selector, peer_selector, vici, *, run=command):
+        if not all(re.fullmatch(r'[A-Za-z0-9_-]{1,15}', name) for name in (namespace, wg)):
+            raise ValueError('literal local namespace and WireGuard device required')
+        self.namespace, self.wg = namespace, wg
+        self.local_inner, self.peer_inner, self.local_ike, self.peer_ike = (
+            str(ipaddress.IPv4Address(address)) for address in (local_inner, peer_inner, local_ike, peer_ike))
+        if self.local_inner == self.peer_inner or self.local_ike == self.peer_ike:
+            raise ValueError('distinct local and peer addresses required')
+        self.local_selector, self.peer_selector = (
+            f'{ipaddress.IPv4Address(address)}/32[17/51821]' for address in (local_selector, peer_selector))
+        self.pid, self.start = pid, self._start(pid)
+        if vici.pid != pid:
+            raise ValueError('VICI must be pinned to the local daemon')
+        self.vici, self.run = vici, run
+        self.parallel = True
+        self.observed_wireguard = self.observed_ipsec = None
+
+    def _identities(self):
+        return self._start(self.pid) == self.start and self._namespace(self.pid, self.namespace)
+
+    def _snapshot(self, run, deadline):
+        from vici_health import association
+        self.observed_wireguard = self.observed_ipsec = None
+        if deadline is None or not self._identities():
+            return None
+        prefix = ['ip', 'netns', 'exec', self.namespace, 'ip', '-j']
+        route = json.loads(run([*prefix, 'route', 'get', self.peer_inner, 'from', self.local_inner]))
+        addresses = json.loads(run([*prefix, 'addr', 'show', 'dev', self.wg]))
+        matches = (len(route) == 1 and route[0].get('dev') == self.wg
+                   and route[0].get('src', self.local_inner) == self.local_inner
+                   and len(addresses) == 1 and addresses[0].get('ifname') == self.wg
+                   and type(addresses[0].get('ifindex')) is int and addresses[0]['ifindex'] > 0
+                   and any(row.get('family') == 'inet' and row.get('local') == self.local_inner
+                           for row in addresses[0].get('addr_info', [])))
+        self.observed_wireguard = matches
+        sa = association(self.vici.snapshot(deadline), self.local_selector, self.peer_selector,
+                         self.local_ike, self.peer_ike)
+        inbound = self._xfrm(run, self.namespace, self.peer_ike, self.local_ike)
+        outbound = self._xfrm(run, self.namespace, self.local_ike, self.peer_ike)
+        self.observed_ipsec = bool(sa and inbound and outbound and (inbound[0], outbound[0]) == sa[1:3]
+                                  and self.vici.confirm_generation(sa[3][0], deadline) and self._identities())
+        if not self.observed_ipsec or not matches:
+            return None
+        return (addresses[0]['ifindex'], sa), (inbound[1], outbound[1])
+
+    def _challenge(self, run=None, deadline=None):
+        if run is None or deadline is None:
+            return False
+        before = self._snapshot(run, deadline)
+        return before is not None and self._echo_between_snapshots(
+            before, run, deadline, self.namespace, self.local_inner, self.peer_inner)
+
 
 
 def main():
