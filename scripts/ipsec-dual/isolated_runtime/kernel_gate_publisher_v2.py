@@ -268,7 +268,7 @@ class AtomicHealthMap(PinnedHealthMap):
 class Publisher:
     def __init__(self, controller, run, pin_dir, wg_iface, resource_iface, *, now=None,
                  health=None, object_path=None, table='kernel_gate_v2_test', timing=None,
-                 health_map=None, atomic_health=None):
+                 health_map=None, atomic_health=None, local_forward=False):
         self.controller, self.run = controller, run
         self.pin_dir = Path(pin_dir)
         if (not self.pin_dir.is_absolute() or str(self.pin_dir).rstrip('/') == '/' or
@@ -287,6 +287,11 @@ class Publisher:
         self.timing = timing or (lambda event, value=None: None)
         self.direct_health_map = health_map
         self.atomic_health = atomic_health
+        self.local_forward = local_forward
+        self.owned_qdiscs = []
+        self.local_table_created = False
+        if local_forward and atomic_health is None:
+            raise ValueError('node-local publication requires the atomic control program')
         self.object_path = Path(object_path) if object_path else HERE/'kernel_gate_v2.bpf.o'
         self.installed = False
         self.used_epochs = set()
@@ -374,6 +379,7 @@ class Publisher:
  }}
 }}'''
         self.run(['nft', '-f', '-'], input=rules)
+        self.local_table_created = self.local_forward
         original = json.loads(self.run(['nft', '-j', 'list', 'chain', 'inet',
                                         'ipsec_dual', 'forward']))
         if not any(item.get('chain', {}).get('policy') == 'drop' and
@@ -381,19 +387,20 @@ class Publisher:
                    item['chain'].get('table') == 'ipsec_dual'
                    for item in original['nftables']):
             raise RuntimeError('native forward chain is not deny-by-default')
-        # Owned-namespace atomic forward-chain substitution: the old synthetic
-        # @authorized/absolute_lease wall-clock path must not confound evidence.
-        # Existing input/output chains, tunnel policy, and default drop remain.
-        override = f'''flush chain inet ipsec_dual forward
+        if not self.local_forward:
+            # Owned-namespace atomic forward-chain substitution: the old synthetic
+            # @authorized/absolute_lease wall-clock path must not confound evidence.
+            # Existing input/output chains, tunnel policy, and default drop remain.
+            override = f'''flush chain inet ipsec_dual forward
 add rule inet ipsec_dual forward iifname "transit" ip saddr 10.77.0.1 udp sport 51821 udp dport 51821 accept
 add rule inet ipsec_dual forward oifname "transit" ip daddr 10.77.0.1 udp sport 51821 udp dport 51821 accept
 add rule inet ipsec_dual forward iifname "{self.wg}" oifname "{self.resource}" ip saddr 10.79.0.1 ip daddr 10.80.0.2 tcp dport 8080 meta mark 0x5a17c0de counter accept
 add rule inet ipsec_dual forward iifname "{self.resource}" oifname "{self.wg}" ip saddr 10.80.0.2 ip daddr 10.79.0.1 tcp sport 8080 ct state established meta mark 0x5a17c0de counter accept
 add rule inet ipsec_dual forward counter drop
 '''
-        self.run(['nft', '-f', '-'], input=override)
-        # Local-only echo exception: never touches forward or the resource host.
-        self.run(['nft', '-f', '-'], input=f'''add rule inet ipsec_dual input iifname "{self.wg}" ip saddr 10.79.0.1 ip daddr 10.79.0.2 ip protocol icmp icmp type echo-request accept
+            self.run(['nft', '-f', '-'], input=override)
+            # Local-only echo exception: never touches forward or the resource host.
+            self.run(['nft', '-f', '-'], input=f'''add rule inet ipsec_dual input iifname "{self.wg}" ip saddr 10.79.0.1 ip daddr 10.79.0.2 ip protocol icmp icmp type echo-request accept
 add rule inet ipsec_dual output oifname "{self.wg}" ip saddr 10.79.0.2 ip daddr 10.79.0.1 ip protocol icmp icmp type echo-reply accept
 ''')
         # Refuse reusing existing pins: no way to inherit a stale live authorization.
@@ -404,7 +411,9 @@ add rule inet ipsec_dual output oifname "{self.wg}" ip saddr 10.79.0.2 ip daddr 
         try:
             for iface, name in ((self.wg, 'wg_ingress'),
                                 (self.resource, 'resource_ingress')):
-                self.run(['tc', 'qdisc', 'replace', 'dev', iface, 'clsact'])
+                self.run(['tc', 'qdisc', 'add' if self.local_forward else 'replace', 'dev', iface, 'clsact'])
+                if self.local_forward:
+                    self.owned_qdiscs.append(iface)
                 self.run(['tc', 'filter', 'replace', 'dev', iface, 'ingress',
                           'pref', '49152', 'handle', '1', 'bpf', 'da', 'pinned',
                           str(self.pin_dir/'progs'/name)])
@@ -412,6 +421,14 @@ add rule inet ipsec_dual output oifname "{self.wg}" ip saddr 10.79.0.2 ip daddr 
             self.revoke()
             raise
         self.installed = True
+
+    def remove_local_hooks(self):
+        for iface in reversed(self.owned_qdiscs):
+            self.run(['tc', 'qdisc', 'del', 'dev', iface, 'clsact'])
+        self.owned_qdiscs.clear()
+        if self.local_table_created:
+            self.run(['nft', 'delete', 'table', 'inet', self.table])
+            self.local_table_created = False
 
     @staticmethod
     def _grant(controller):

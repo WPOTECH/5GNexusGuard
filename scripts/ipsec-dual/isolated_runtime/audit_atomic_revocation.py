@@ -69,6 +69,24 @@ def audit(summary, probes):
             'syn_dropped': drops, 'original_harness_failure': summary.get('failure')}
 
 
+def audit_atomic_pregrant(report):
+    """Require physical pre-grant denial from the atomic classifier."""
+    snapshots = dict(report['snapshots'])
+    before, after = snapshots['pre'], snapshots['post-grant']
+    probes = [row for row in report['attempts'] if row['verdict_ns'] < report['grant_event_ns']]
+    require(probes and all(row['delivered'] is False for row in probes),
+            'missing pre-grant denial or application traffic delivered')
+    require(set(before['maps']) == {'authorization', 'health'}
+            and all(not row['value']['epoch'] and not row['value']['deadline_ns']
+                    for row in before['maps'].values()), 'pre-grant maps were not closed')
+    old, new = (snapshot['verdicts']['wg_ingress'] for snapshot in (before, after))
+    matched = new['syn_matched'] - old['syn_matched']
+    require(matched > 0 and new['epoch_scope_denied'] - old['epoch_scope_denied'] == matched
+            and new['syn_dropped'] - old['syn_dropped'] == matched
+            and new['syn_passed'] == old['syn_passed'], 'atomic TC did not deny the pre-grant SYNs')
+    return {'denied_probes': len(probes), 'matched_syn_drops': matched}
+
+
 def read_member(archive, name):
     entry = archive.getmember(name)
     require(entry.isfile() and 0 < entry.size <= 1024 * 1024, 'invalid evidence member')
@@ -79,9 +97,14 @@ def read_member(archive, name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('archive', type=Path)
+    parser.add_argument('--pregrant', action='store_true', help='audit the functional fixture pre-grant phase')
     args = parser.parse_args()
     try:
         with tarfile.open(args.archive, 'r:gz') as archive:
+            if args.pregrant:
+                report = json.loads(read_member(archive, 'evidence/packet/grant-diagnostic/diagnostic.json'))
+                print(json.dumps(audit_atomic_pregrant(report), indent=2))
+                return
             summary = json.loads(read_member(archive, SUMMARY))
             probes = {mode: [json.loads(line) for line in read_member(archive,
                       f'evidence/packet/p1-revoke/{mode}/probes.jsonl').splitlines()]

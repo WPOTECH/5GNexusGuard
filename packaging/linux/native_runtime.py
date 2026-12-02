@@ -30,9 +30,12 @@ def configuration():
     from native_control_v2 import private_read, private_directory, boot_id
     private_directory(CONFIG.parent)
     cfg = json.loads(private_read(CONFIG))
-    if (set(cfg) != {'version', 'profile', 'production_admission', 'boot_id', 'service',
-                    'client', 'owner', 'operator_key', 'supervisor_key', 'credentials', 'aa', 'control'}
-            or type(cfg['version']) is not int or cfg['version'] != 1 or cfg['profile'] != 'DISPOSABLE_VM'
+    expected = {'version', 'profile', 'production_admission', 'boot_id', 'service',
+                'client', 'owner', 'operator_key', 'supervisor_key', 'credentials', 'aa', 'control'}
+    if cfg.get('profile') == 'NODE_LOCAL':
+        expected.add('node')
+    if (set(cfg) != expected
+            or type(cfg['version']) is not int or cfg['version'] != 1 or cfg['profile'] not in ('DISPOSABLE_VM', 'NODE_LOCAL')
             or cfg['production_admission'] is not False or cfg['boot_id'] != boot_id()):
         raise ValueError('explicit current-boot isolated profile required')
     if os.geteuid() != 0:
@@ -99,10 +102,8 @@ def authority(cfg):
         instance.close()
 
 
-def supervisor(cfg):
-    from native import IkeRotationRejected, Topology, NAMES
-    from native_control_v2 import Controller, private_read, private_directory, atomic_private_write
-    from kernel_gate_publisher_v2 import Publisher, FreshHealth, AtomicHealthMap, command
+def native_controller(cfg):
+    from native_control_v2 import Controller, private_read, private_directory
     from cryptography.hazmat.primitives import serialization
     control = cfg['control']
     if set(control) != {'directory','supervisor_key','aa_key','url','ca','cert','tls_key'}:
@@ -115,10 +116,106 @@ def supervisor(cfg):
     check_aa(Path(control['cert']), Path(control['tls_key']), Path(cfg['aa']['client_ca']),
              cfg['owner'], pins.get(cfg['owner']))
     signer = serialization.load_pem_private_key(private_read(Path(control['supervisor_key'])), password=None)
-    instance = Controller(control['directory'], dict(serviceId=cfg['service'],clientNodeId=cfg['client'],
+    return Controller(control['directory'], dict(serviceId=cfg['service'],clientNodeId=cfg['client'],
         ownerNodeId=cfg['owner'],resource='tcp:10.80.0.2:8080'), bytes.fromhex(cfg['operator_key']),
         bytes.fromhex(cfg['owner']), signer, control['url'], control['ca'], control['cert'],
         control['tls_key'], bytes.fromhex(control['aa_key']))
+
+
+def node_local_supervisor(cfg):
+    from kernel_gate_publisher_v2 import AtomicHealthMap, LocalHealth, Publisher, command
+    from native_control_v2 import atomic_private_write, private_directory
+    from node_transport import NodeTransport, WG
+    from vici_health import HealthVici
+
+    directory = private_directory(Path(cfg['control']['directory']))
+    status = directory / 'status.json'
+    owner = cfg['node']['role'] == 'owner'
+    controller = native_controller(cfg) if owner else None
+    with tempfile.TemporaryDirectory(prefix='transport-', dir=STATE) as work:
+        transport = NodeTransport(Path(work), Path(cfg['credentials']), cfg['node'], command)
+        publisher = health_client = None
+        owned_pins = False
+        try:
+            transport.create()
+            health_client = HealthVici(transport.state / transport.role / 'vici', transport.child.pid)
+
+            def local_health(args, **limits):
+                if args[:4] != ['ip', 'netns', 'exec', transport.namespace]:
+                    raise ValueError('health command must target the owned namespace')
+                return transport.local(args[4:], **limits)
+
+            health = LocalHealth(transport.child.pid, transport.namespace, WG, transport.local_inner,
+                                 transport.peer_inner, transport.local_ike, transport.peer_ike,
+                                 transport.local_selector, transport.peer_selector, health_client,
+                                 run=local_health)
+            if owner:
+                PINS.mkdir(mode=0o700)
+                owned_pins = True
+                (PINS / 'maps').mkdir()
+                (PINS / 'progs').mkdir()
+
+                def kernel_command(args, **options):
+                    return command(args, **options) if args[0] == 'bpftool' else transport.local(args, **options)
+
+                publisher = Publisher(controller, kernel_command, PINS, WG, transport.resource,
+                                      health=health, object_path=MODULES / 'kernel_gate_atomic.bpf.o',
+                                      table='nexusguard_kernel_gate', atomic_health=AtomicHealthMap(PINS),
+                                      local_forward=True)
+                publisher.install()
+            transport.activate()
+            if owner:
+                transport.enable_forwarding()
+            while transport.child.poll() is None:
+                now = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+                health.observed_ipsec = health.observed_wireguard = None
+                permitted = publisher.tick() if publisher else False
+                if publisher is None:
+                    health.validate_before(now + 500_000_000)
+                atomic_private_write(status, json.dumps(dict(
+                    profile=cfg['profile'], boot_id=cfg['boot_id'], supervisor_pid=os.getpid(),
+                    observed_boottime_ns=time.clock_gettime_ns(time.CLOCK_BOOTTIME),
+                    authorization=controller.admission.status if owner else 'UNKNOWN',
+                    kernel_permitted=permitted, deadline_boottime_ns=controller.admission.deadline if owner else 0,
+                    health_deadline_boottime_ns=publisher.health_deadline if owner else 0,
+                    ipsec_observed=health.observed_ipsec, wireguard_observed=health.observed_wireguard)).encode())
+                remaining = now + 80_000_000 - time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+                if remaining > 0:
+                    time.sleep(remaining / 1_000_000_000)
+            raise RuntimeError('owned charon stopped')
+        finally:
+            if health_client:
+                health_client.close()
+            try:
+                transport.disable_forwarding()
+                if publisher:
+                    try:
+                        publisher.revoke()
+                    finally:
+                        publisher.remove_local_hooks()
+            finally:
+                try:
+                    transport.close()
+                finally:
+                    if owned_pins:
+                        for name in ('progs', 'maps'):
+                            directory_path = PINS / name
+                            if directory_path.is_dir():
+                                for entry in directory_path.iterdir():
+                                    entry.unlink()
+                                directory_path.rmdir()
+                        PINS.rmdir()
+                    atomic_private_write(status, b'{"stopped":true,"kernel_permitted":false}')
+
+
+def supervisor(cfg):
+    if cfg['profile'] == 'NODE_LOCAL':
+        return node_local_supervisor(cfg)
+    from native import IkeRotationRejected, Topology, NAMES
+    from native_control_v2 import private_read, private_directory, atomic_private_write
+    from kernel_gate_publisher_v2 import Publisher, FreshHealth, AtomicHealthMap, command
+    control = cfg['control']
+    instance = native_controller(cfg)
     for module in ('wireguard','nf_tables'):
         if not Path('/sys/module', module).is_dir():
             raise ValueError('kernel prerequisites must be preloaded by the operator')

@@ -409,7 +409,8 @@ Audit a signed revocation archive with
 The audit requires live atomic health readback, the unchanged signed deadline,
 matching TC program identities, closed maps after revoke and denied post-event
 TCP probes for both established and new connections. It reads the original
-archive in place and preserves the harness error in its output.
+archive in place and preserves the harness error in its output. Use
+`--pregrant` for the functional fixture archive with atomic TC counters.
 The guest completion helper reads `packet/p1.json` and writes
 `before-ready.json` only after checking the report, packet evidence and
 guest cleanup.
@@ -420,6 +421,26 @@ Java-to-native inbox regression with
 directory. The test exercises the native receiver's acceptance, signed revoke,
 and replay denial across restart with ephemeral keys. AA attestation is
 unavailable in this test, so the controller must keep access denied.
+
+The opt-in `NODE_LOCAL` profile runs one IKE daemon and one inner WireGuard
+interface in a dedicated, already provisioned namespace inside an armed
+disposable guest. Set `profile` to `NODE_LOCAL` and add a `node` object with
+`role` (`owner` or `client`), `namespace`, `underlay`, `underlay_mac`,
+`local_ike`, `peer_ike`, `local_identity`, `peer_identity`, `wg_key`,
+`wg_peer`, and `resource` (the owner-side resource interface, or `null`
+on the client). Supply the existing protected credential directory layout
+with the local role's files and a matching reciprocal IKE profile.
+
+Provision the underlay address and the route to the remote IKE endpoint
+inside the namespace. Put `10.77.0.1/32` on client loopback and
+`10.78.0.2/32` on owner loopback. Route each remote selector via the local
+underlay with the local selector as source. Start with IPv4 forwarding
+disabled on both nodes. The owner profile attaches the existing atomic
+classifier before enabling forwarding. It is scoped to `10.80.0.2:8080`
+behind the owner resource interface. The client profile supplies the
+encrypted transport and the owner applies signed admission. Stop the
+service before changing its namespace or local credentials. A forced stop
+can leave owned resources in place, and startup refuses to adopt them.
 
 The dashboard exposes authorization preparation, exporter status and
 read-only supervisor observations. The native runtime report is visible to

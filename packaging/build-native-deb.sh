@@ -12,7 +12,7 @@ image=dl-ipsec-isolated-evidence:probe
 [[ $(docker image inspect "$image" --format '{{.Id}}') = sha256:ecd5c54a5243526f0fde27f061fca30a13e5911e855f6108b348f4b8787ce54e ]] || exit 2
 root="$out/package"
 mkdir -p "$root/DEBIAN" "$root/opt/defenderlink/native" "$root/usr/lib/systemd/system" "$root/etc/apparmor.d/local"
-for module in native config issuance_v2 admission_v2 authorization_aa_v2 native_control_v2 native_credentials kernel_gate_publisher_v2 vici_health; do
+for module in native config issuance_v2 admission_v2 authorization_aa_v2 native_control_v2 native_credentials node_transport kernel_gate_publisher_v2 vici_health; do
  install -m 0644 "$repo/scripts/ipsec-dual/isolated_runtime/$module.py" "$root/opt/defenderlink/native/$module.py"
 done
 install -m 0644 "$repo/packaging/linux/native_runtime.py" "$root/opt/defenderlink/native/installed_runtime.py"
